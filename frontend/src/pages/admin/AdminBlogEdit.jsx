@@ -32,7 +32,7 @@ const AdminBlogEdit = () => {
             const { data } = await client.get(`/blogs/id/${id}`);
             setFormData({
                 ...data,
-                tags: data.tags.join(', ')
+                tags: Array.isArray(data.tags) ? data.tags.join(', ') : ''
             });
             setLoading(false);
         } catch (error) {

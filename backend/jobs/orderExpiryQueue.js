@@ -49,10 +49,16 @@ const orderExpiryWorker = new Worker('order-expiry', async (job) => {
         }
 
         const VendorOrder = require('../models/VendorOrder');
-        await VendorOrder.updateMany(
-            { order: orderId },
-            { $set: { status: 'cancelled' } }
-        );
+        const { reverseVendorOrderSettlement } = require('../services/settlementService');
+        const expiredVendorOrders = await VendorOrder.find({ order: orderId });
+        for (const vo of expiredVendorOrders) {
+            await reverseVendorOrderSettlement(vo._id, {
+                reason: 'unpaid_timeout',
+                source: 'order_expiry',
+                newFulfillmentStatus: 'cancelled',
+                recordPendingTransaction: false,
+            });
+        }
 
         // TODO: Restore Product Inventory if items were deducted upon creation
     }

@@ -19,6 +19,28 @@ const webhookLogSchema = new mongoose.Schema(
     },
     status: {
       type: String,
+      enum: ["received", "processed", "failed", "unmatched_pending_retry"],
+      default: "received",
+      index: true,
+    },
+    shipmentId: {
+      type: String,
+      index: true,
+    },
+    awbCode: {
+      type: String,
+      index: true,
+    },
+    shiprocketOrderId: {
+      type: String,
+      index: true,
+    },
+    attempts: {
+      type: Number,
+      default: 1,
+    },
+    lastError: {
+      type: String,
     },
     payload: {
       type: mongoose.Schema.Types.Mixed,

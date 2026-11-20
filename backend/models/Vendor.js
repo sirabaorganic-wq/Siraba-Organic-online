@@ -72,6 +72,22 @@ const complianceDocSchema = mongoose.Schema({
   uploadedAt: { type: Date, default: Date.now },
 });
 
+// Payout Audit Trail Entry Schema
+const payoutAuditEntrySchema = mongoose.Schema(
+  {
+    action: { type: String, required: true },
+    fromStatus: { type: String },
+    toStatus: { type: String, required: true },
+    actorId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    actorRole: { type: String, default: "admin" },
+    note: { type: String },
+    payoutReference: { type: String },
+    paymentMethod: { type: String },
+    timestamp: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 // Wallet Transaction Schema
 const walletTransactionSchema = mongoose.Schema({
   type: {
@@ -81,12 +97,15 @@ const walletTransactionSchema = mongoose.Schema({
       "debit",
       "commission",
       "payout",
+      "payout_reservation_release",
       "refund",
       "adjustment",
       "order_earning",
       "refund_debit",
       "pending_cancelled",
       "admin_refund_debit",
+      "admin_pending_cancelled",
+      "reconciliation_debit",
       "commitment_shortfall",
       "subscription_fee",
       "subscription_revenue",
@@ -101,9 +120,56 @@ const walletTransactionSchema = mongoose.Schema({
   amount: { type: Number, required: true },
   description: { type: String },
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
+  vendorOrderId: { type: mongoose.Schema.Types.ObjectId, ref: "VendorOrder" },
+  idempotencyKey: { type: String },
+  payoutReference: { type: String },
+  paymentMethod: { type: String },
+  disbursementProof: { type: String },
+  requestedAmount: { type: Number },
+  availableBalanceAtRequest: { type: Number },
+  reservedAmount: { type: Number, default: 0 },
+  reservationReleased: { type: Boolean, default: false },
+  reservationReleaseKey: { type: String },
+  bankDetailsSnapshot: {
+    accountHolderName: { type: String },
+    accountNumberMasked: { type: String },
+    accountNumber: { type: String },
+    ifscCode: { type: String },
+    bankName: { type: String },
+    upiId: { type: String },
+  },
+  rejectionReason: { type: String },
+  failureReason: { type: String },
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  reviewedAt: { type: Date },
+  approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  approvedAt: { type: Date },
+  processingBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  processingAt: { type: Date },
+  disbursedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  disbursedAt: { type: Date },
+  rejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  rejectedAt: { type: Date },
+  failedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  failedAt: { type: Date },
+  frozenAt: { type: Date },
+  frozenReason: { type: String },
+  processedAt: { type: Date },
+  processedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  auditTrail: [payoutAuditEntrySchema],
   status: {
     type: String,
-    enum: ["pending", "completed", "failed"],
+    enum: [
+      "requested",
+      "under_review",
+      "approved",
+      "processing",
+      "completed",
+      "rejected",
+      "failed",
+      "frozen",
+      "pending",
+    ],
     default: "completed",
   },
   balanceAfter: { type: Number },
@@ -256,14 +322,20 @@ const vendorSchema = mongoose.Schema(
     shiprocketPickup: {
       status: {
         type: String,
-        enum: ["unregistered", "pending", "registered", "failed"],
+        enum: ["unregistered", "pending", "pending_phone", "registered", "failed"],
         default: "unregistered"
       },
       locationName: { type: String },
       locationId: { type: String },
       registeredAt: { type: Date },
       lastVerifiedAt: { type: Date },
-      lastError: { type: String }
+      lastError: { type: String },
+      // Shiprocket's raw status field (2=active/primary, 1=pending phone verification)
+      shiprocketStatus: { type: Number },
+      // Shiprocket's phone_verified field (1=verified, 0=unverified)
+      // When phoneVerified=0, Shiprocket marks orders from this pickup as "Unverified".
+      // Action: vendor must complete phone OTP in the Shiprocket Seller Panel.
+      phoneVerified: { type: Number },
     },
 
     // Razorpay Route — for automatic split payments
@@ -416,11 +488,17 @@ const vendorSchema = mongoose.Schema(
 
     // Wallet
     wallet: {
-      balance: { type: Number, default: 0 },
-      pendingBalance: { type: Number, default: 0 }, // Earnings pending clearance
+      balance: { type: Number, default: 0 }, // Available withdrawable balance
+      reservedBalance: { type: Number, default: 0 }, // Reserved in active payout requests
+      pendingBalance: { type: Number, default: 0 }, // Total unsettled earnings pipeline
+      holdBalance: { type: Number, default: 0 }, // Earnings in return-window hold
+      awaitingCodRemittanceBalance: { type: Number, default: 0 }, // COD earnings awaiting remittance
+      reconciliationDebt: { type: Number, default: 0 }, // Post-disbursement reversal debt awaiting reconciliation
+      payoutsFrozen: { type: Boolean, default: false },
+      payoutsFrozenReason: { type: String },
       totalEarnings: { type: Number, default: 0 },
       totalCommissionPaid: { type: Number, default: 0 },
-      totalPayouts: { type: Number, default: 0 },
+      totalPayouts: { type: Number, default: 0 }, // Total completed/disbursed payouts
       lastPayoutDate: { type: Date },
       transactions: [walletTransactionSchema],
     },
@@ -508,5 +586,10 @@ vendorSchema.index({ onboardingComplete: 1 });
 
 // 7. Subscription queries
 vendorSchema.index({ "subscription.isActive": 1 });
+
+// 8. Wallet transaction idempotency, vendorOrder lookup & payout lookup
+vendorSchema.index({ "wallet.transactions.idempotencyKey": 1 }, { sparse: true });
+vendorSchema.index({ "wallet.transactions.vendorOrderId": 1 }, { sparse: true });
+vendorSchema.index({ "wallet.transactions.type": 1, "wallet.transactions.status": 1 });
 
 module.exports = mongoose.model("Vendor", vendorSchema);

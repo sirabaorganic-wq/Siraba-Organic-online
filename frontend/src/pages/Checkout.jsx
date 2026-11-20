@@ -23,6 +23,7 @@ import {
   Check,
 } from "lucide-react";
 import SEO from "../components/SEO";
+import { CUSTOMER_PRODUCT_GST_RATE } from "../utils/gstEngine";
 
 const Checkout = () => {
   const { user, updateProfile, updateUserAddresses } = useAuth();
@@ -66,7 +67,7 @@ const Checkout = () => {
   const [shippingError, setShippingError] = useState("");
   const [showShippingBreakdown, setShowShippingBreakdown] = useState(false);
   const [shippingConfig, setShippingConfig] = useState({ freeShippingThreshold: 999 });
-  const [gstPercentage, setGstPercentage] = useState(18);
+  const [gstPercentage, setGstPercentage] = useState(CUSTOMER_PRODUCT_GST_RATE);
   const [gstEnabled, setGstEnabled] = useState(true);
 
   // Load public authoritative shipping & GST config
@@ -86,10 +87,11 @@ const Checkout = () => {
         const { data } = await api.get("/gst/settings");
         if (data) {
           setGstEnabled(data.gst_enabled !== false);
-          setGstPercentage(data.default_gst_percentage !== undefined ? data.default_gst_percentage : 18);
+          setGstPercentage(CUSTOMER_PRODUCT_GST_RATE);
         }
       } catch (e) {
         // Fallback 18%
+        setGstPercentage(CUSTOMER_PRODUCT_GST_RATE);
       }
     };
     loadShippingConfig();
@@ -361,14 +363,14 @@ const Checkout = () => {
 
     const subtotal = getCartTotal();
     const discountedSubtotal = Math.max(0, subtotal - discount.amount);
-    const taxRate = gstEnabled ? (gstPercentage / 100) : 0;
+    const taxRate = gstEnabled ? (CUSTOMER_PRODUCT_GST_RATE / 100) : 0;
     const taxPrice = Math.round(discountedSubtotal * taxRate * 100) / 100;
     const isFree = (discountedSubtotal >= (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999)) || shippingEstimate?.isFreeShipping;
     const shippingPrice = isFree
       ? 0
       : (shippingEstimate?.totalShipping !== undefined
-          ? shippingEstimate.totalShipping
-          : (shippingError ? 66 : 0));
+        ? shippingEstimate.totalShipping
+        : (shippingError ? 66 : 0));
     const totalPrice = Math.round((discountedSubtotal + taxPrice + shippingPrice) * 100) / 100;
 
     // Base Order Data with validated shippingAddressId and snapshot
@@ -409,7 +411,7 @@ const Checkout = () => {
 
         // 3. Open Razorpay Options
         const options = {
-          key: import.meta.env.VITE_RAZORPAY_KEY_ID, 
+          key: import.meta.env.VITE_RAZORPAY_KEY_ID,
           amount: razorpayOrder.amount,
           currency: razorpayOrder.currency,
           name: "Siraba Organic",
@@ -440,7 +442,7 @@ const Checkout = () => {
                 "Payment verification failed. Please contact support if money was deducted.",
               );
               // Navigate to a dedicated failed/retry page if available
-              navigate("/orders"); 
+              navigate("/orders");
             }
           },
           prefill: {
@@ -455,7 +457,7 @@ const Checkout = () => {
             color: "#D4AF37", // Gold/Amber color matching theme
           },
           modal: {
-            ondismiss: function() {
+            ondismiss: function () {
               // Handle the case where the user closes the payment window
               console.log("Payment modal dismissed");
               alert("Payment was not completed. Your order has not been placed.");
@@ -485,14 +487,14 @@ const Checkout = () => {
 
   const subtotal = getCartTotal();
   const discountedSubtotal = Math.max(0, subtotal - discount.amount);
-  const taxRate = gstEnabled ? (gstPercentage / 100) : 0;
+  const taxRate = gstEnabled ? (CUSTOMER_PRODUCT_GST_RATE / 100) : 0;
   const taxPrice = Math.round(discountedSubtotal * taxRate * 100) / 100;
   const isFree = (discountedSubtotal >= (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999)) || shippingEstimate?.isFreeShipping;
   const shippingPrice = isFree
     ? 0
     : (shippingEstimate?.totalShipping !== undefined
-        ? shippingEstimate.totalShipping
-        : (shippingError ? 66 : 0));
+      ? shippingEstimate.totalShipping
+      : (shippingError ? 66 : 0));
   const totalPrice = Math.round((discountedSubtotal + taxPrice + shippingPrice) * 100) / 100;
 
   return (
@@ -537,20 +539,18 @@ const Checkout = () => {
                     return (
                       <div
                         key={addr._id}
-                        className={`relative border p-5 rounded-sm cursor-pointer transition-all ${
-                          isSelected
+                        className={`relative border p-5 rounded-sm cursor-pointer transition-all ${isSelected
                             ? "border-primary bg-primary/5 shadow-xs"
                             : "border-secondary/20 hover:border-secondary/40 bg-background"
-                        }`}
+                          }`}
                         onClick={() => setSelectedAddressId(addr._id)}
                       >
                         <div className="flex items-start justify-between">
                           <div className="flex items-start gap-3">
                             <div className="mt-1">
                               <div
-                                className={`w-4 h-4 rounded-full border border-primary flex items-center justify-center ${
-                                  isSelected ? "bg-primary" : "bg-transparent"
-                                }`}
+                                className={`w-4 h-4 rounded-full border border-primary flex items-center justify-center ${isSelected ? "bg-primary" : "bg-transparent"
+                                  }`}
                               >
                                 {isSelected && (
                                   <div className="w-2 h-2 rounded-full bg-white"></div>
@@ -859,8 +859,8 @@ const Checkout = () => {
                         {addressFormLoading
                           ? "Saving..."
                           : editingAddressId
-                          ? "Update Address"
-                          : "Save & Deliver Here"}
+                            ? "Update Address"
+                            : "Save & Deliver Here"}
                       </button>
                     </div>
                   </form>
@@ -878,19 +878,17 @@ const Checkout = () => {
                 {/* Online Payment Option */}
                 <div
                   onClick={() => setPaymentMethod("Online")}
-                  className={`p-4 border rounded-sm flex items-center justify-between cursor-pointer transition-colors ${
-                    paymentMethod === "Online"
+                  className={`p-4 border rounded-sm flex items-center justify-between cursor-pointer transition-colors ${paymentMethod === "Online"
                       ? "border-primary bg-primary/5"
                       : "border-secondary/20 hover:border-secondary/40"
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center gap-3">
                     <div
-                      className={`w-4 h-4 rounded-full border border-primary flex items-center justify-center ${
-                        paymentMethod === "Online"
+                      className={`w-4 h-4 rounded-full border border-primary flex items-center justify-center ${paymentMethod === "Online"
                           ? "bg-primary"
                           : "bg-transparent"
-                      }`}
+                        }`}
                     >
                       {paymentMethod === "Online" && (
                         <div className="w-2 h-2 rounded-full bg-white"></div>
@@ -906,335 +904,333 @@ const Checkout = () => {
                 {/* COD Option */}
                 <div
                   onClick={() => setPaymentMethod("COD")}
-                  className={`p-4 border rounded-sm flex items-center justify-between cursor-pointer transition-colors ${
-                    paymentMethod === "COD"
+                  className={`p-4 border rounded-sm flex items-center justify-between cursor-pointer transition-colors ${paymentMethod === "COD"
                       ? "border-primary bg-primary/5"
                       : "border-secondary/20 hover:border-secondary/40"
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center gap-3">
                     <div
-                      className={`w-4 h-4 rounded-full border border-primary flex items-center justify-center ${
-                        paymentMethod === "COD"
+                      className={`w-4 h-4 rounded-full border border-primary flex items-center justify-center ${paymentMethod === "COD"
                           ? "bg-primary"
                           : "bg-transparent"
-                      }`}
+                        }`}
                     >
-                      {paymentMethod === "COD" && (
-                        <div className="w-2 h-2 rounded-full bg-white"></div>
-                      )}
-                    </div>
-                    <span className="font-bold text-primary text-sm">
-                      Cash on Delivery (COD)
-                    </span>
+                    {paymentMethod === "COD" && (
+                      <div className="w-2 h-2 rounded-full bg-white"></div>
+                    )}
                   </div>
-                  <Truck size={20} className="text-secondary" />
+                  <span className="font-bold text-primary text-sm">
+                    Cash on Delivery (COD)
+                  </span>
                 </div>
-              </div>
-
-              <p className="text-xs text-text-secondary mt-3 ml-1">
-                <AlertCircle size={10} className="inline mr-1" />
-                {paymentMethod === "COD"
-                  ? "Pay securely with cash or UPI upon delivery."
-                  : "Secure payment gateway powered by Razorpay."}
-              </p>
-            </div>
-
-            {/* Tax Information / GST Claim */}
-            <div className="bg-surface p-8 rounded-sm shadow-sm border border-secondary/10">
-              <h2 className="font-heading text-xl font-bold text-primary mb-4 flex items-center">
-                <div className="w-5 h-5 rounded-full border border-primary flex items-center justify-center mr-2 text-xs font-bold text-primary">
-                  %
-                </div>{" "}
-                GST & Tax Information
-              </h2>
-
-              {/* Info Banner */}
-              <div className="bg-blue-50 border border-blue-200 rounded-sm p-4 mb-6">
-                <div className="flex gap-2">
-                  <AlertCircle
-                    size={16}
-                    className="text-blue-600 flex-shrink-0 mt-0.5"
-                  />
-                  <div className="text-xs text-blue-800 space-y-1">
-                    <p className="font-semibold">About GST Invoicing:</p>
-                    <ul className="list-disc ml-4 space-y-1">
-                      <li>{gstPercentage}% GST is calculated and charged on all orders as per Indian tax laws</li>
-                      <li>Enable GST claim if you have a registered GSTIN</li>
-                      <li>Invoice will show your GSTIN for input tax credit</li>
-                      <li>
-                        Vendor GST number will be included on all invoices
-                      </li>
-                    </ul>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-background p-6 rounded-sm border border-secondary/10">
-                <div className="flex items-start justify-between mb-4">
-                  <div className="flex-1">
-                    <p className="font-bold text-sm text-primary mb-1">
-                      I want to claim GST Input Credit
-                    </p>
-                    <p className="text-xs text-text-secondary leading-relaxed">
-                      Enable this if you have a registered GST number and want
-                      to claim input tax credit. Your GSTIN will be mentioned on
-                      the tax invoice.
-                    </p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer ml-4 flex-shrink-0">
-                    <input
-                      type="checkbox"
-                      className="sr-only peer"
-                      checked={gstClaimed}
-                      onChange={(e) => {
-                        setGstClaimed(e.target.checked);
-                        if (!e.target.checked) {
-                          setGstError("");
-                        }
-                      }}
-                    />
-                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-accent"></div>
-                  </label>
-                </div>
-
-                {gstClaimed && (
-                  <div className="space-y-3 pt-4 border-t border-secondary/10 animate-fade-in">
-                    <div>
-                      <label className="text-xs uppercase text-text-secondary tracking-wider font-bold flex items-center gap-2">
-                        Your GST Number (GSTIN) *
-                        <span className="normal-case text-[10px] text-red-600 font-normal">
-                          Required
-                        </span>
-                      </label>
-                      <div className="mt-2 relative">
-                        <input
-                          type="text"
-                          value={buyerGstNumber}
-                          onChange={(e) => {
-                            const value = e.target.value.toUpperCase();
-                            setBuyerGstNumber(value);
-                            if (value) {
-                              const error = validateGST(value);
-                              setGstError(error);
-                            } else {
-                              setGstError("");
-                            }
-                          }}
-                          placeholder="29ABCDE1234F1Z5"
-                          maxLength={15}
-                          className={`w-full border ${gstError ? "border-red-500 bg-red-50" : "border-secondary/20 bg-transparent"} rounded-sm px-4 py-3 focus:outline-none focus:border-accent text-primary uppercase font-mono text-sm transition-colors`}
-                        />
-                        {buyerGstNumber && !gstError && (
-                          <CheckCircle
-                            size={16}
-                            className="absolute right-3 top-3.5 text-green-600"
-                          />
-                        )}
-                      </div>
-                      {gstError && (
-                        <p className="text-xs text-red-600 mt-1 flex items-center gap-1">
-                          <AlertCircle size={12} />
-                          {gstError}
-                        </p>
-                      )}
-                      <p className="text-[10px] text-text-secondary mt-2 flex items-start gap-1">
-                        <span className="text-blue-600">ℹ️</span>
-                        <span>
-                          Format: 2 digits (State) + 10 digits (PAN) + 1 digit +
-                          Z + 1 digit
-                        </span>
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {!gstClaimed && (
-                  <div className="pt-4 border-t border-secondary/10">
-                    <p className="text-xs text-text-secondary leading-relaxed">
-                      <strong className="text-primary">
-                        Standard Invoice:
-                      </strong>{" "}
-                      If not claiming GST, your invoice will show the vendor's
-                      GST number. GST of {gstPercentage}% will be added to your total
-                      amount.
-                    </p>
-                  </div>
-                )}
+                <Truck size={20} className="text-secondary" />
               </div>
             </div>
+
+            <p className="text-xs text-text-secondary mt-3 ml-1">
+              <AlertCircle size={10} className="inline mr-1" />
+              {paymentMethod === "COD"
+                ? "Pay securely with cash or UPI upon delivery."
+                : "Secure payment gateway powered by Razorpay."}
+            </p>
           </div>
 
-          {/* Right Column: Order Summary */}
-          <div className="lg:col-span-1">
-            <div className="bg-surface p-8 rounded-sm shadow-sm border border-secondary/10 sticky top-32">
-              <h2 className="font-heading text-xl font-bold text-primary mb-6">
-                Order Summary
-              </h2>
+          {/* Tax Information / GST Claim */}
+          <div className="bg-surface p-8 rounded-sm shadow-sm border border-secondary/10">
+            <h2 className="font-heading text-xl font-bold text-primary mb-4 flex items-center">
+              <div className="w-5 h-5 rounded-full border border-primary flex items-center justify-center mr-2 text-xs font-bold text-primary">
+                %
+              </div>{" "}
+              GST & Tax Information
+            </h2>
 
-              <div className="space-y-4 max-h-60 overflow-y-auto pr-2 mb-6 custom-scrollbar">
-                {cartItems.map((item) => (
-                  <div
-                    key={item._id || item.id}
-                    className="flex gap-4 items-start"
-                  >
-                    <div className="w-16 h-16 bg-background rounded-sm border border-secondary/10 flex-shrink-0 p-1">
-                      <img
-                        src={item.image}
-                        alt={item.name}
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
-                    <div className="flex-grow">
-                      <p className="text-sm font-bold text-primary line-clamp-2">
-                        {item.name}
-                      </p>
-                      <p className="text-xs text-text-secondary mt-1">
-                        {item.quantity} x {formatPrice(item.price)}
-                      </p>
-                    </div>
-                    <p className="text-sm font-bold text-primary">
-                      {formatPrice(item.price * item.quantity)}
-                    </p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-3 pt-6 border-t border-secondary/10 text-sm">
-                <div className="flex justify-between text-text-secondary">
-                  <span>Subtotal</span>
-                  <span>{formatPrice(subtotal)}</span>
-                </div>
-                {discount.amount > 0 && (
-                  <div className="flex justify-between text-green-600 font-medium">
-                    <span>Discount ({discount.code})</span>
-                    <span>-{formatPrice(discount.amount)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-text-secondary">
-                  <span className="flex items-center gap-1">
-                    <Truck size={14} /> Shipping
-                  </span>
-                  <span>
-                    {shippingLoading ? (
-                      <span className="flex items-center gap-1 text-xs text-secondary">
-                        <Loader2 size={12} className="animate-spin" /> Calculating...
-                      </span>
-                    ) : (discountedSubtotal >= (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999) || shippingEstimate?.isFreeShipping) ? (
-                      <span className="text-green-600 font-semibold">FREE</span>
-                    ) : shippingPrice > 0 ? (
-                      formatPrice(shippingPrice)
-                    ) : shippingError ? (
-                      formatPrice(66)
-                    ) : !selectedAddress?.postalCode ? (
-                      <span className="text-xs text-text-secondary italic">Calculated with address</span>
-                    ) : (
-                      <span className="text-xs text-text-secondary italic">Calculated at checkout</span>
-                    )}
-                  </span>
-                </div>
-                {/* Vendor shipping breakdown */}
-                {shippingEstimate && !shippingEstimate.isFreeShipping && shippingEstimate.vendorBreakdown?.length > 0 && (
-                  <div className="ml-2">
-                    <button
-                      onClick={() => setShowShippingBreakdown(!showShippingBreakdown)}
-                      className="text-[10px] text-secondary hover:text-primary flex items-center gap-1 transition-colors"
-                    >
-                      {showShippingBreakdown ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
-                      {showShippingBreakdown ? 'Hide' : 'View'} breakdown
-                    </button>
-                    {showShippingBreakdown && (
-                      <div className="mt-1 space-y-1 animate-fade-in">
-                        {shippingEstimate.vendorBreakdown.map((v, i) => (
-                          <div key={i} className="flex justify-between text-[11px] text-text-secondary pl-2 border-l-2 border-secondary/10">
-                            <span className="flex items-center gap-1">
-                              <Package size={10} />
-                              {v.vendorName}
-                              <span className="text-[9px] text-secondary">({v.courierName || 'Standard Delivery'}, {v.estimatedDays || '3-5 days'})</span>
-                            </span>
-                            <span className="font-medium text-primary">
-                              {v.isFreeShippingEligible || v.customerShippingCharge === 0
-                                ? <span className="text-green-600">FREE</span>
-                                : formatPrice(v.customerShippingCharge !== undefined ? v.customerShippingCharge : (v.subtotal || 0))}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {/* COD Surcharge */}
-                {shippingEstimate?.codSurcharge > 0 && (
-                  <div className="flex justify-between text-text-secondary text-xs">
-                    <span className="text-amber-600">COD Handling Fee</span>
-                    <span className="text-amber-600">{formatPrice(shippingEstimate.codSurcharge)}</span>
-                  </div>
-                )}
-                {/* Free shipping progress bar */}
-                {discountedSubtotal < (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999) && (
-                  <div className="bg-green-50 border border-green-200 rounded-sm p-3 -mx-1">
-                    <p className="text-[11px] text-green-800 font-semibold flex items-center gap-1 mb-1.5">
-                      <Truck size={12} /> Add {formatPrice(Math.max(0, (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999) - discountedSubtotal))} more for FREE shipping!
-                    </p>
-                    <div className="w-full bg-green-200 rounded-full h-1.5">
-                      <div
-                        className="bg-green-600 h-1.5 rounded-full transition-all duration-500"
-                        style={{
-                          width: `${Math.min(100, ((discountedSubtotal / (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999)) * 100))}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-                {/* Shipping error */}
-                {shippingError && (
-                  <div className="flex items-center gap-1 text-[11px] text-amber-600">
-                    <AlertCircle size={11} /> {shippingError}
-                  </div>
-                )}
-                <div className="flex justify-between text-text-secondary">
-                  <span className="flex items-center gap-1">
-                    GST / Tax ({gstPercentage}%)
-                    {gstClaimed && buyerGstNumber && !gstError && (
-                      <span className="text-[9px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-semibold">
-                        CLAIMABLE
-                      </span>
-                    )}
-                  </span>
-                  <span className="font-medium text-primary">+{formatPrice(taxPrice)}</span>
-                </div>
-                {gstClaimed && buyerGstNumber && !gstError && (
-                  <div className="bg-green-50 border border-green-200 rounded p-2 -mx-2">
-                    <p className="text-[10px] text-green-800 leading-relaxed">
-                      <strong>✓ GST Input Credit Eligible:</strong> Your GSTIN
-                      will be on the invoice. You can claim{" "}
-                      {formatPrice(taxPrice)} as input tax credit.
-                    </p>
-                  </div>
-                )}
-                <div className="flex justify-between text-lg font-bold text-primary pt-3 border-t border-secondary/10 mt-3">
-                  <span>Total</span>
-                  <span>{formatPrice(totalPrice)}</span>
+            {/* Info Banner */}
+            <div className="bg-blue-50 border border-blue-200 rounded-sm p-4 mb-6">
+              <div className="flex gap-2">
+                <AlertCircle
+                  size={16}
+                  className="text-blue-600 flex-shrink-0 mt-0.5"
+                />
+                <div className="text-xs text-blue-800 space-y-1">
+                  <p className="font-semibold">About GST Invoicing:</p>
+                  <ul className="list-disc ml-4 space-y-1">
+                    <li>{gstPercentage}% GST is calculated and charged on all orders as per Indian tax laws</li>
+                    <li>Enable GST claim if you have a registered GSTIN</li>
+                    <li>Invoice will show your GSTIN for input tax credit</li>
+                    <li>
+                      Vendor GST number will be included on all invoices
+                    </li>
+                  </ul>
                 </div>
               </div>
-
-              <button
-                onClick={handlePlaceOrder}
-                disabled={loading}
-                className="w-full mt-6 bg-primary text-surface py-4 text-sm font-bold uppercase tracking-widest hover:bg-accent hover:text-primary transition-all duration-300 shadow-lg flex items-center justify-center gap-2 rounded-sm disabled:opacity-70 disabled:cursor-not-allowed"
-              >
-                {loading
-                  ? "Processing..."
-                  : paymentMethod === "COD"
-                    ? "Place Order"
-                    : "Pay Now"}
-                {!loading && <CheckCircle size={18} />}
-              </button>
             </div>
+
+            <div className="bg-background p-6 rounded-sm border border-secondary/10">
+              <div className="flex items-start justify-between mb-4">
+                <div className="flex-1">
+                  <p className="font-bold text-sm text-primary mb-1">
+                    I want to claim GST Input Credit
+                  </p>
+                  <p className="text-xs text-text-secondary leading-relaxed">
+                    Enable this if you have a registered GST number and want
+                    to claim input tax credit. Your GSTIN will be mentioned on
+                    the tax invoice.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer ml-4 flex-shrink-0">
+                  <input
+                    type="checkbox"
+                    className="sr-only peer"
+                    checked={gstClaimed}
+                    onChange={(e) => {
+                      setGstClaimed(e.target.checked);
+                      if (!e.target.checked) {
+                        setGstError("");
+                      }
+                    }}
+                  />
+                  <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-accent"></div>
+                </label>
+              </div>
+
+              {gstClaimed && (
+                <div className="space-y-3 pt-4 border-t border-secondary/10 animate-fade-in">
+                  <div>
+                    <label className="text-xs uppercase text-text-secondary tracking-wider font-bold flex items-center gap-2">
+                      Your GST Number (GSTIN) *
+                      <span className="normal-case text-[10px] text-red-600 font-normal">
+                        Required
+                      </span>
+                    </label>
+                    <div className="mt-2 relative">
+                      <input
+                        type="text"
+                        value={buyerGstNumber}
+                        onChange={(e) => {
+                          const value = e.target.value.toUpperCase();
+                          setBuyerGstNumber(value);
+                          if (value) {
+                            const error = validateGST(value);
+                            setGstError(error);
+                          } else {
+                            setGstError("");
+                          }
+                        }}
+                        placeholder="29ABCDE1234F1Z5"
+                        maxLength={15}
+                        className={`w-full border ${gstError ? "border-red-500 bg-red-50" : "border-secondary/20 bg-transparent"} rounded-sm px-4 py-3 focus:outline-none focus:border-accent text-primary uppercase font-mono text-sm transition-colors`}
+                      />
+                      {buyerGstNumber && !gstError && (
+                        <CheckCircle
+                          size={16}
+                          className="absolute right-3 top-3.5 text-green-600"
+                        />
+                      )}
+                    </div>
+                    {gstError && (
+                      <p className="text-xs text-red-600 mt-1 flex items-center gap-1">
+                        <AlertCircle size={12} />
+                        {gstError}
+                      </p>
+                    )}
+                    <p className="text-[10px] text-text-secondary mt-2 flex items-start gap-1">
+                      <span className="text-blue-600">ℹ️</span>
+                      <span>
+                        Format: 2 digits (State) + 10 digits (PAN) + 1 digit +
+                        Z + 1 digit
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!gstClaimed && (
+                <div className="pt-4 border-t border-secondary/10">
+                  <p className="text-xs text-text-secondary leading-relaxed">
+                    <strong className="text-primary">
+                      Standard Invoice:
+                    </strong>{" "}
+                    If not claiming GST, your invoice will show the vendor's
+                    GST number. GST of {gstPercentage}% will be added to your total
+                    amount.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Order Summary */}
+        <div className="lg:col-span-1">
+          <div className="bg-surface p-8 rounded-sm shadow-sm border border-secondary/10 sticky top-32">
+            <h2 className="font-heading text-xl font-bold text-primary mb-6">
+              Order Summary
+            </h2>
+
+            <div className="space-y-4 max-h-60 overflow-y-auto pr-2 mb-6 custom-scrollbar">
+              {cartItems.map((item) => (
+                <div
+                  key={item._id || item.id}
+                  className="flex gap-4 items-start"
+                >
+                  <div className="w-16 h-16 bg-background rounded-sm border border-secondary/10 flex-shrink-0 p-1">
+                    <img
+                      src={item.image}
+                      alt={item.name}
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                  <div className="flex-grow">
+                    <p className="text-sm font-bold text-primary line-clamp-2">
+                      {item.name}
+                    </p>
+                    <p className="text-xs text-text-secondary mt-1">
+                      {item.quantity} x {formatPrice(item.price)}
+                    </p>
+                  </div>
+                  <p className="text-sm font-bold text-primary">
+                    {formatPrice(item.price * item.quantity)}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-3 pt-6 border-t border-secondary/10 text-sm">
+              <div className="flex justify-between text-text-secondary">
+                <span>Subtotal</span>
+                <span>{formatPrice(subtotal)}</span>
+              </div>
+              {discount.amount > 0 && (
+                <div className="flex justify-between text-green-600 font-medium">
+                  <span>Discount ({discount.code})</span>
+                  <span>-{formatPrice(discount.amount)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-text-secondary">
+                <span className="flex items-center gap-1">
+                  <Truck size={14} /> Shipping
+                </span>
+                <span>
+                  {shippingLoading ? (
+                    <span className="flex items-center gap-1 text-xs text-secondary">
+                      <Loader2 size={12} className="animate-spin" /> Calculating...
+                    </span>
+                  ) : (discountedSubtotal >= (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999) || shippingEstimate?.isFreeShipping) ? (
+                    <span className="text-green-600 font-semibold">FREE</span>
+                  ) : shippingPrice > 0 ? (
+                    formatPrice(shippingPrice)
+                  ) : shippingError ? (
+                    formatPrice(66)
+                  ) : !selectedAddress?.postalCode ? (
+                    <span className="text-xs text-text-secondary italic">Calculated with address</span>
+                  ) : (
+                    <span className="text-xs text-text-secondary italic">Calculated at checkout</span>
+                  )}
+                </span>
+              </div>
+              {/* Vendor shipping breakdown */}
+              {shippingEstimate && !shippingEstimate.isFreeShipping && shippingEstimate.vendorBreakdown?.length > 0 && (
+                <div className="ml-2">
+                  <button
+                    onClick={() => setShowShippingBreakdown(!showShippingBreakdown)}
+                    className="text-[10px] text-secondary hover:text-primary flex items-center gap-1 transition-colors"
+                  >
+                    {showShippingBreakdown ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+                    {showShippingBreakdown ? 'Hide' : 'View'} breakdown
+                  </button>
+                  {showShippingBreakdown && (
+                    <div className="mt-1 space-y-1 animate-fade-in">
+                      {shippingEstimate.vendorBreakdown.map((v, i) => (
+                        <div key={i} className="flex justify-between text-[11px] text-text-secondary pl-2 border-l-2 border-secondary/10">
+                          <span className="flex items-center gap-1">
+                            <Package size={10} />
+                            {v.vendorName}
+                            <span className="text-[9px] text-secondary">({v.courierName || 'Standard Delivery'}, {v.estimatedDays || '3-5 days'})</span>
+                          </span>
+                          <span className="font-medium text-primary">
+                            {v.isFreeShippingEligible || v.customerShippingCharge === 0
+                              ? <span className="text-green-600">FREE</span>
+                              : formatPrice(v.customerShippingCharge !== undefined ? v.customerShippingCharge : (v.subtotal || 0))}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {/* COD Surcharge */}
+              {shippingEstimate?.codSurcharge > 0 && (
+                <div className="flex justify-between text-text-secondary text-xs">
+                  <span className="text-amber-600">COD Handling Fee</span>
+                  <span className="text-amber-600">{formatPrice(shippingEstimate.codSurcharge)}</span>
+                </div>
+              )}
+              {/* Free shipping progress bar */}
+              {discountedSubtotal < (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999) && (
+                <div className="bg-green-50 border border-green-200 rounded-sm p-3 -mx-1">
+                  <p className="text-[11px] text-green-800 font-semibold flex items-center gap-1 mb-1.5">
+                    <Truck size={12} /> Add {formatPrice(Math.max(0, (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999) - discountedSubtotal))} more for FREE shipping!
+                  </p>
+                  <div className="w-full bg-green-200 rounded-full h-1.5">
+                    <div
+                      className="bg-green-600 h-1.5 rounded-full transition-all duration-500"
+                      style={{
+                        width: `${Math.min(100, ((discountedSubtotal / (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              {/* Shipping error */}
+              {shippingError && (
+                <div className="flex items-center gap-1 text-[11px] text-amber-600">
+                  <AlertCircle size={11} /> {shippingError}
+                </div>
+              )}
+              <div className="flex justify-between text-text-secondary">
+                <span className="flex items-center gap-1">
+                  GST / Tax ({gstPercentage}%)
+                  {gstClaimed && buyerGstNumber && !gstError && (
+                    <span className="text-[9px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-semibold">
+                      CLAIMABLE
+                    </span>
+                  )}
+                </span>
+                <span className="font-medium text-primary">+{formatPrice(taxPrice)}</span>
+              </div>
+              {gstClaimed && buyerGstNumber && !gstError && (
+                <div className="bg-green-50 border border-green-200 rounded p-2 -mx-2">
+                  <p className="text-[10px] text-green-800 leading-relaxed">
+                    <strong>✓ GST Input Credit Eligible:</strong> Your GSTIN
+                    will be on the invoice. You can claim{" "}
+                    {formatPrice(taxPrice)} as input tax credit.
+                  </p>
+                </div>
+              )}
+              <div className="flex justify-between text-lg font-bold text-primary pt-3 border-t border-secondary/10 mt-3">
+                <span>Total</span>
+                <span>{formatPrice(totalPrice)}</span>
+              </div>
+            </div>
+
+            <button
+              onClick={handlePlaceOrder}
+              disabled={loading}
+              className="w-full mt-6 bg-primary text-surface py-4 text-sm font-bold uppercase tracking-widest hover:bg-accent hover:text-primary transition-all duration-300 shadow-lg flex items-center justify-center gap-2 rounded-sm disabled:opacity-70 disabled:cursor-not-allowed"
+            >
+              {loading
+                ? "Processing..."
+                : paymentMethod === "COD"
+                  ? "Place Order"
+                  : "Pay Now"}
+              {!loading && <CheckCircle size={18} />}
+            </button>
           </div>
         </div>
       </div>
     </div>
+    </div >
   );
 };
 

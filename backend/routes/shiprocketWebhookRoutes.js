@@ -1,9 +1,23 @@
 const express = require("express");
+const crypto = require("crypto");
 const router = express.Router();
 const VendorOrder = require("../models/VendorOrder");
 const Order = require("../models/Order");
 const WebhookLog = require("../models/WebhookLog");
 const { invalidateCache } = require("../config/cache");
+const {
+  settleVendorOrderDelivery,
+  verifyCodRemittance,
+  reverseVendorOrderSettlement,
+} = require("../services/settlementService");
+
+function timingSafeCompareStrings(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 // Priority order for shipment status hierarchy (prevent regression)
 const STATUS_PRIORITY = {
@@ -186,7 +200,7 @@ router.post("/", async (req, res) => {
       return res.status(500).json({ message: "Webhook endpoint unavailable: secret not configured" });
     }
 
-    if (!incomingToken || incomingToken !== expectedSecret) {
+    if (!incomingToken || !timingSafeCompareStrings(String(incomingToken), String(expectedSecret))) {
       console.warn("Shiprocket Webhook blocked: Invalid or missing secret token");
       return res.status(401).json({ message: "Invalid webhook secret" });
     }
@@ -199,181 +213,298 @@ router.post("/", async (req, res) => {
     const rawId = payload.event_id || payload.id || `${shipment_id || awb || order_id || "evt"}_${current_status || "update"}_${statusTimestamp}`;
     const eventId = `sr_wh_${rawId}`.replace(/[^a-zA-Z0-9_.-]/g, "_");
 
-    // 3. Atomic Idempotency Check & Logging
+    // 3. Two-Phase Idempotency Check & Logging (supports retry recovery on transient DB failure or unmatched shipment)
     const sanitizedPayload = sanitizePayload(payload);
+    let webhookLogDoc = null;
+
+    const markWebhookLogStatus = async (nextStatus, errMsg = undefined) => {
+      try {
+        if (webhookLogDoc && typeof webhookLogDoc.save === "function") {
+          webhookLogDoc.status = nextStatus;
+          if (errMsg) webhookLogDoc.lastError = errMsg;
+          await webhookLogDoc.save();
+        } else if (typeof WebhookLog.updateOne === "function") {
+          await WebhookLog.updateOne(
+            { eventId },
+            {
+              $set: {
+                status: nextStatus,
+                ...(errMsg ? { lastError: errMsg } : {}),
+                processedAt: new Date(),
+              },
+            }
+          );
+        }
+      } catch (_ignored) {}
+    };
 
     try {
-      await WebhookLog.create({
-        eventId,
-        source: "shiprocket",
-        event_type: current_status || "shipment_update",
-        status: "processed",
-        payload: sanitizedPayload,
-      });
-    } catch (dupErr) {
-      // Duplicate event (already processed)
-      return res.status(200).json({ message: "Event already processed" });
-    }
+      if (typeof WebhookLog.findOne === "function") {
+        webhookLogDoc = await WebhookLog.findOne({ eventId });
+      }
+      if (webhookLogDoc && webhookLogDoc.status === "processed") {
+        return res.status(200).json({ message: "Event already processed" });
+      }
 
-    // Handle dummy / test payload without order identifiers gracefully
-    if (!order_id && !awb && !shipment_id) {
-      return res.status(200).json({ message: "Payload missing identifier, accepted" });
-    }
-
-    // 4. Locate VendorOrder by shipmentId, awbCode, or ObjectId/ShiprocketOrderId
-    let query = {};
-    if (shipment_id) query.shipmentId = String(shipment_id);
-    else if (awb) query.awbCode = String(awb);
-    else if (order_id) {
-      const mongoose = require("mongoose");
-      if (mongoose.Types.ObjectId.isValid(order_id)) {
-        query._id = order_id;
+      if (!webhookLogDoc) {
+        webhookLogDoc = await WebhookLog.create({
+          eventId,
+          source: "shiprocket",
+          event_type: current_status || "shipment_update",
+          status: "received",
+          shipmentId: shipment_id ? String(shipment_id) : undefined,
+          awbCode: awb ? String(awb) : undefined,
+          shiprocketOrderId: order_id ? String(order_id) : undefined,
+          payload: sanitizedPayload,
+          attempts: 1,
+        });
       } else {
-        query.shiprocketOrderId = String(order_id);
+        webhookLogDoc.status = "received";
+        webhookLogDoc.attempts = (webhookLogDoc.attempts || 1) + 1;
+        if (typeof webhookLogDoc.save === "function") {
+          await webhookLogDoc.save();
+        } else if (typeof WebhookLog.updateOne === "function") {
+          await WebhookLog.updateOne(
+            { eventId },
+            { $set: { status: "received" }, $inc: { attempts: 1 } }
+          );
+        }
       }
+    } catch (dupErr) {
+      // Duplicate event: check whether previous attempt failed or was unmatched_pending_retry
+      let existing = null;
+      try {
+        if (typeof WebhookLog.findOne === "function") {
+          existing = await WebhookLog.findOne({ eventId });
+        }
+      } catch (_e) {}
+      if (
+        !existing ||
+        !["failed", "unmatched_pending_retry"].includes(existing.status)
+      ) {
+        return res.status(200).json({ message: "Event already processed" });
+      }
+      webhookLogDoc = existing;
     }
 
-    const vendorOrder = await VendorOrder.findOne(query);
-    if (!vendorOrder) {
-      console.log(`Shiprocket webhook: No matching VendorOrder found for query:`, query);
-      return res.status(200).json({ message: "VendorOrder not found, logged" });
-    }
-
-    // 5. Map & Validate Status Transition
-    const newInternalStatus = mapShiprocketStatus(current_status);
-
-    if (isTransitionAllowed(vendorOrder.status, newInternalStatus)) {
-      vendorOrder.status = newInternalStatus;
-      if (awb && !vendorOrder.awbCode) vendorOrder.awbCode = awb;
-      if (courier_name && !vendorOrder.courierName) vendorOrder.courierName = courier_name;
-
-      if (newInternalStatus === "delivered" && !vendorOrder.deliveredAt) {
-        vendorOrder.deliveredAt = new Date();
-      }
-      if (newInternalStatus === "in_transit") {
-        if (!vendorOrder.shippedAt) vendorOrder.shippedAt = new Date();
-        if (!vendorOrder.pickedUpAt) vendorOrder.pickedUpAt = new Date();
-      }
-      if (newInternalStatus === "pickup_scheduled" && !vendorOrder.pickupScheduledAt) {
-        vendorOrder.pickupScheduledAt = new Date();
-      }
-      if (newInternalStatus === "pickup_failed") {
-        vendorOrder.shipmentError = {
-          code: "PICKUP_FAILED",
-          message: typeof payload.activity === "string" ? payload.activity : "Pickup failed by courier",
-          timestamp: new Date(),
-        };
-      } else if (newInternalStatus === "delivery_failed") {
-        vendorOrder.shipmentError = {
-          code: "DELIVERY_FAILED",
-          message: typeof payload.activity === "string" ? payload.activity : "Delivery attempt failed",
-          timestamp: new Date(),
-        };
-      } else if (["in_transit", "out_for_delivery", "delivered"].includes(newInternalStatus)) {
-        if (vendorOrder.shipmentError && vendorOrder.shipmentError.code) {
-          vendorOrder.shipmentError = undefined;
-        }
+    try {
+      // Handle dummy / test payload without order identifiers gracefully
+      if (!order_id && !awb && !shipment_id) {
+        await markWebhookLogStatus("processed");
+        return res.status(200).json({ message: "Payload missing identifier, accepted" });
       }
 
-      await vendorOrder.save();
-
-      // Aggregate Parent Order Status
-      const parentOrder = await Order.findById(vendorOrder.order);
-      if (parentOrder) {
-        const allVendorOrders = await VendorOrder.find({ order: parentOrder._id });
-        const statuses = allVendorOrders.map((vo) => vo.status);
-
-        if (statuses.every((st) => st === "delivered")) {
-          parentOrder.status = "Delivered";
-          parentOrder.isDelivered = true;
-          parentOrder.deliveredAt = new Date();
-        } else if (statuses.some((st) => ["in_transit", "out_for_delivery", "pickup_scheduled"].includes(st))) {
-          parentOrder.status = "Shipped";
-        } else if (statuses.some((st) => st === "cancelled")) {
-          parentOrder.status = "Partially Cancelled";
-        }
-        await parentOrder.save();
-      }
-
-      invalidateCache.orders();
-
-      // Emit Realtime Socket.IO Events & System Notifications
-      if (req.io) {
-        req.io.emit("order-status-updated", parentOrder || { _id: vendorOrder.order, status: vendorOrder.status });
-        req.io.emit(`vendor-order-updated-${vendorOrder.vendor}`, vendorOrder);
-        if (parentOrder && parentOrder.user) {
-          req.io.emit(`customer-order-updated-${parentOrder.user}`, parentOrder);
-        }
-      }
-
-      // Dispatch Canonical Vendor Notification (Asynchronous, Multi-Tenant Scoped)
-      const { dispatchVendorNotification, VENDOR_NOTIFICATION_EVENTS } = require("../services/vendorNotificationService");
-      
-      let vendorEventType = null;
-      const rawUpper = String(current_status || "").trim().toUpperCase();
-
-      if (newInternalStatus === "delivered") {
-        vendorEventType = VENDOR_NOTIFICATION_EVENTS.DELIVERED;
-      } else if (newInternalStatus === "delivery_failed") {
-        vendorEventType = VENDOR_NOTIFICATION_EVENTS.DELIVERY_FAILED;
-      } else if (newInternalStatus === "out_for_delivery") {
-        vendorEventType = VENDOR_NOTIFICATION_EVENTS.OUT_FOR_DELIVERY;
-      } else if (newInternalStatus === "in_transit") {
-        if (rawUpper.includes("PICKED UP") || rawUpper === "PICKED UP") {
-          vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKED_UP;
+      // 4. Locate VendorOrder by shipmentId, awbCode, or ObjectId/ShiprocketOrderId
+      let query = {};
+      if (shipment_id) query.shipmentId = String(shipment_id);
+      else if (awb) query.awbCode = String(awb);
+      else if (order_id) {
+        const mongoose = require("mongoose");
+        if (mongoose.Types.ObjectId.isValid(order_id)) {
+          query._id = order_id;
         } else {
-          vendorEventType = VENDOR_NOTIFICATION_EVENTS.IN_TRANSIT;
+          query.shiprocketOrderId = String(order_id);
         }
-      } else if (newInternalStatus === "pickup_failed") {
-        vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKUP_FAILED;
-      } else if (newInternalStatus === "pickup_pending") {
-        vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKUP_PENDING;
-      } else if (newInternalStatus === "pickup_scheduled") {
-        vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKUP_SCHEDULED;
-      } else if (newInternalStatus === "rto") {
-        if (rawUpper.includes("DELIVERED")) {
-          vendorEventType = VENDOR_NOTIFICATION_EVENTS.RTO_DELIVERED;
-        } else if (rawUpper.includes("TRANSIT")) {
-          vendorEventType = VENDOR_NOTIFICATION_EVENTS.RTO_IN_TRANSIT;
-        } else {
-          vendorEventType = VENDOR_NOTIFICATION_EVENTS.RTO_INITIATED;
-        }
-      } else if (newInternalStatus === "cancelled") {
-        vendorEventType = VENDOR_NOTIFICATION_EVENTS.ORDER_CANCELLED;
       }
 
-      if (vendorEventType && vendorOrder.vendor) {
-        try {
-          await dispatchVendorNotification({
-            eventType: vendorEventType,
-            vendorId: vendorOrder.vendor,
-            vendorOrderId: vendorOrder._id,
-            orderId: vendorOrder.order,
-            eventTimestamp: statusTimestamp,
-            metadata: {
-              orderNumber: parentOrder?._id ? String(parentOrder._id).slice(-8) : String(vendorOrder.order).slice(-8),
-              vendorOrderNumber: String(vendorOrder._id).slice(-8),
-              awbCode: vendorOrder.awbCode || awb,
-              courierName: vendorOrder.courierName || courier_name,
-              deliveryCity: vendorOrder.shippingAddress?.city,
-              deliveryState: vendorOrder.shippingAddress?.state,
-              deliveryPincode: vendorOrder.shippingAddress?.postalCode,
-              deliveredAt: vendorOrder.deliveredAt,
-              failureReason: typeof payload.activity === "string" ? payload.activity : vendorOrder.shipmentError?.message,
-              rtoReason: typeof payload.activity === "string" ? payload.activity : undefined,
-              statusTimestamp,
-            },
+      const vendorOrder = await VendorOrder.findOne(query);
+      if (!vendorOrder) {
+        // PF-08: Never mark an unmatched webhook as "processed"!
+        // Record as "unmatched_pending_retry" so retries or delayed shipment-persistence
+        // reconciliation can safely process the delivery event without permanent loss.
+        console.warn(
+          `Shiprocket webhook: No matching VendorOrder found yet for query:`,
+          query
+        );
+        await markWebhookLogStatus(
+          "unmatched_pending_retry",
+          `VendorOrder not found for query ${JSON.stringify(query)}`
+        );
+        return res.status(404).json({
+          message:
+            "VendorOrder not found; recorded as unmatched_pending_retry for retry reconciliation",
+          status: "unmatched_pending_retry",
+          eventId,
+        });
+      }
+
+      // 5. Map & Validate Status Transition
+      const newInternalStatus = mapShiprocketStatus(current_status);
+
+      if (isTransitionAllowed(vendorOrder.status, newInternalStatus)) {
+        vendorOrder.status = newInternalStatus;
+        vendorOrder.fulfillmentStatus = newInternalStatus;
+        if (awb && !vendorOrder.awbCode) vendorOrder.awbCode = awb;
+        if (courier_name && !vendorOrder.courierName) vendorOrder.courierName = courier_name;
+
+        if (newInternalStatus === "delivered" && !vendorOrder.deliveredAt) {
+          vendorOrder.deliveredAt = new Date();
+        }
+        if (newInternalStatus === "in_transit") {
+          if (!vendorOrder.shippedAt) vendorOrder.shippedAt = new Date();
+          if (!vendorOrder.pickedUpAt) vendorOrder.pickedUpAt = new Date();
+        }
+        if (newInternalStatus === "pickup_scheduled" && !vendorOrder.pickupScheduledAt) {
+          vendorOrder.pickupScheduledAt = new Date();
+        }
+        if (newInternalStatus === "pickup_failed") {
+          vendorOrder.shipmentError = {
+            code: "PICKUP_FAILED",
+            message: typeof payload.activity === "string" ? payload.activity : "Pickup failed by courier",
+            timestamp: new Date(),
+          };
+        } else if (newInternalStatus === "delivery_failed") {
+          vendorOrder.shipmentError = {
+            code: "DELIVERY_FAILED",
+            message: typeof payload.activity === "string" ? payload.activity : "Delivery attempt failed",
+            timestamp: new Date(),
+          };
+        } else if (["in_transit", "out_for_delivery", "delivered"].includes(newInternalStatus)) {
+          if (vendorOrder.shipmentError && vendorOrder.shipmentError.code) {
+            vendorOrder.shipmentError = undefined;
+          }
+        }
+
+        await vendorOrder.save();
+
+        // 6. Trigger Centralized Financial Settlement, COD Remittance Verification, or Reversal
+        if (newInternalStatus === "delivered") {
+          const remittanceRef =
+            payload.crf_id ||
+            payload.remittance_utr ||
+            payload.remittance_reference ||
+            null;
+          const remittanceStatusUpper = String(
+            payload.remittance_status || ""
+          ).toUpperCase();
+
+          if (remittanceRef && remittanceStatusUpper === "REMITTED") {
+            await verifyCodRemittance(vendorOrder._id, {
+              remittanceReference: String(remittanceRef),
+              remittedAmount: payload.remitted_amount,
+              source: "shiprocket_webhook",
+            });
+          } else {
+            await settleVendorOrderDelivery(vendorOrder._id, {
+              source: "shiprocket_webhook",
+            });
+          }
+        } else if (newInternalStatus === "rto" || newInternalStatus === "cancelled") {
+          await reverseVendorOrderSettlement(vendorOrder._id, {
+            reason: newInternalStatus,
+            source: "shiprocket_webhook",
+            newFulfillmentStatus: newInternalStatus,
           });
-        } catch (nErr) {
-          console.error("Failed to dispatch vendor notification from webhook:", nErr.message);
         }
-      }
-    } else {
-      console.log(`Shiprocket webhook: Ignored stale status transition from '${vendorOrder.status}' to '${newInternalStatus}' for VendorOrder: ${vendorOrder._id}`);
-    }
 
-    // Fast HTTP 200 response
-    res.status(200).json({ message: "Webhook processed successfully" });
+        // Aggregate Parent Order Status
+        // PF-02: Do NOT mark COD parentOrder.isPaid = true merely on delivery!
+        // COD orders are only marked paid when COD remittance is verified.
+        const parentOrder = await Order.findById(vendorOrder.order);
+        if (parentOrder) {
+          const allVendorOrders = await VendorOrder.find({ order: parentOrder._id });
+          const statuses = allVendorOrders.map((vo) => vo.status);
+
+          if (statuses.every((st) => st === "delivered")) {
+            parentOrder.status = "Delivered";
+            parentOrder.isDelivered = true;
+            parentOrder.deliveredAt = new Date();
+          } else if (statuses.some((st) => ["in_transit", "out_for_delivery", "pickup_scheduled"].includes(st))) {
+            parentOrder.status = "Shipped";
+          } else if (statuses.some((st) => st === "cancelled")) {
+            parentOrder.status = "Partially Cancelled";
+          }
+          await parentOrder.save();
+        }
+
+        invalidateCache.orders();
+        if (typeof invalidateCache.vendors === "function") {
+          invalidateCache.vendors();
+        }
+
+        // Emit Realtime Socket.IO Events & System Notifications
+        if (req.io) {
+          req.io.emit("order-status-updated", parentOrder || { _id: vendorOrder.order, status: vendorOrder.status });
+          req.io.emit(`vendor-order-updated-${vendorOrder.vendor}`, vendorOrder);
+          if (parentOrder && parentOrder.user) {
+            req.io.emit(`customer-order-updated-${parentOrder.user}`, parentOrder);
+          }
+        }
+
+        // Dispatch Canonical Vendor Notification (Asynchronous, Multi-Tenant Scoped)
+        const { dispatchVendorNotification, VENDOR_NOTIFICATION_EVENTS } = require("../services/vendorNotificationService");
+
+        let vendorEventType = null;
+        const rawUpper = String(current_status || "").trim().toUpperCase();
+
+        if (newInternalStatus === "delivered") {
+          vendorEventType = VENDOR_NOTIFICATION_EVENTS.DELIVERED;
+        } else if (newInternalStatus === "delivery_failed") {
+          vendorEventType = VENDOR_NOTIFICATION_EVENTS.DELIVERY_FAILED;
+        } else if (newInternalStatus === "out_for_delivery") {
+          vendorEventType = VENDOR_NOTIFICATION_EVENTS.OUT_FOR_DELIVERY;
+        } else if (newInternalStatus === "in_transit") {
+          if (rawUpper.includes("PICKED UP") || rawUpper === "PICKED UP") {
+            vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKED_UP;
+          } else {
+            vendorEventType = VENDOR_NOTIFICATION_EVENTS.IN_TRANSIT;
+          }
+        } else if (newInternalStatus === "pickup_failed") {
+          vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKUP_FAILED;
+        } else if (newInternalStatus === "pickup_pending") {
+          vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKUP_PENDING;
+        } else if (newInternalStatus === "pickup_scheduled") {
+          vendorEventType = VENDOR_NOTIFICATION_EVENTS.PICKUP_SCHEDULED;
+        } else if (newInternalStatus === "rto") {
+          if (rawUpper.includes("DELIVERED")) {
+            vendorEventType = VENDOR_NOTIFICATION_EVENTS.RTO_DELIVERED;
+          } else if (rawUpper.includes("TRANSIT")) {
+            vendorEventType = VENDOR_NOTIFICATION_EVENTS.RTO_IN_TRANSIT;
+          } else {
+            vendorEventType = VENDOR_NOTIFICATION_EVENTS.RTO_INITIATED;
+          }
+        } else if (newInternalStatus === "cancelled") {
+          vendorEventType = VENDOR_NOTIFICATION_EVENTS.ORDER_CANCELLED;
+        }
+
+        if (vendorEventType && vendorOrder.vendor) {
+          try {
+            await dispatchVendorNotification({
+              eventType: vendorEventType,
+              vendorId: vendorOrder.vendor,
+              vendorOrderId: vendorOrder._id,
+              orderId: vendorOrder.order,
+              eventTimestamp: statusTimestamp,
+              metadata: {
+                orderNumber: parentOrder?._id ? String(parentOrder._id).slice(-8) : String(vendorOrder.order).slice(-8),
+                vendorOrderNumber: String(vendorOrder._id).slice(-8),
+                awbCode: vendorOrder.awbCode || awb,
+                courierName: vendorOrder.courierName || courier_name,
+                deliveryCity: vendorOrder.shippingAddress?.city,
+                deliveryState: vendorOrder.shippingAddress?.state,
+                deliveryPincode: vendorOrder.shippingAddress?.postalCode,
+                deliveredAt: vendorOrder.deliveredAt,
+                failureReason: typeof payload.activity === "string" ? payload.activity : vendorOrder.shipmentError?.message,
+                rtoReason: typeof payload.activity === "string" ? payload.activity : undefined,
+                statusTimestamp,
+              },
+            });
+          } catch (nErr) {
+            console.error("Failed to dispatch vendor notification from webhook:", nErr.message);
+          }
+        }
+      } else {
+        console.log(`Shiprocket webhook: Ignored stale status transition from '${vendorOrder.status}' to '${newInternalStatus}' for VendorOrder: ${vendorOrder._id}`);
+      }
+
+      await markWebhookLogStatus("processed");
+
+      // Fast HTTP 200 response
+      res.status(200).json({ message: "Webhook processed successfully" });
+    } catch (processingErr) {
+      await markWebhookLogStatus("failed", processingErr.message);
+      throw processingErr;
+    }
   } catch (error) {
     console.error("Shiprocket webhook error:", error);
     res.status(500).json({ message: "Internal Error" });

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const GSTSettings = require('../models/GSTSettings');
+const { CUSTOMER_PRODUCT_GST_RATE } = require('../utils/gstEngine');
 const User = require('../models/User');
 const Vendor = require('../models/Vendor');
 const { protect } = require('../middleware/authMiddleware');
@@ -18,10 +19,10 @@ router.get('/settings', async (req, res) => {
     try {
         const settings = await GSTSettings.getInstance();
 
-        // Return only public info
+        // Return public authoritative GST rate (18% for customer product sales)
         res.json({
             gst_enabled: settings.gst_enabled,
-            default_gst_percentage: settings.default_gst_percentage,
+            default_gst_percentage: settings.gst_enabled ? CUSTOMER_PRODUCT_GST_RATE : 0,
             admin_gst_number: settings.gst_enabled ? settings.admin_gst_number : null,
             company_name: settings.company_name
         });

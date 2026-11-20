@@ -701,21 +701,62 @@ router.put("/pickup-address", protectVendor, async (req, res) => {
       const regResult = await shiprocketService.registerPickupLocation(vendor);
       if (!vendor.shiprocketPickup) vendor.shiprocketPickup = {};
       if (regResult.success) {
-        vendor.shiprocket_pickup_code = regResult.locationName;
-        vendor.pickupAddress.shiprocketLocationName = regResult.locationName;
-        vendor.shiprocketPickup = {
-          status: "registered",
-          locationName: regResult.locationName,
-          registeredAt: new Date(),
-          lastVerifiedAt: new Date(),
-        };
+        // After a successful addpickup call, always confirm via verifyPickupLocation.
+        // This captures: (a) canonical locationName as Shiprocket stores it,
+        // (b) whether phone_verified=0 ("Unverified" on orders until vendor does phone OTP).
+        const verifyRes = await shiprocketService.verifyPickupLocation(regResult.locationName);
+        if (verifyRes.verified) {
+          vendor.shiprocket_pickup_code = verifyRes.locationName;
+          vendor.pickupAddress.shiprocketLocationName = verifyRes.locationName;
+          vendor.shiprocketPickup = {
+            // Use "pending_phone" status when phone is not yet verified in Shiprocket.
+            // This distinguishes "address registered but phone unverified" (orders will
+            // show 'Pickup address is unverified' in Shiprocket until phone OTP done)
+            // from fully active locations (phone_verified=1, status=2).
+            status: verifyRes.isPendingPhone ? "pending_phone" : "registered",
+            locationName: verifyRes.locationName,
+            locationId: verifyRes.locationId ? String(verifyRes.locationId) : undefined,
+            registeredAt: new Date(),
+            lastVerifiedAt: new Date(),
+            phoneVerified: verifyRes.phoneVerified,
+            shiprocketStatus: verifyRes.shiprocketStatus,
+          };
+        } else {
+          // addpickup returned success but verifyPickupLocation couldn't find it.
+          // This can happen when Shiprocket queues the registration asynchronously.
+          vendor.shiprocket_pickup_code = regResult.locationName;
+          vendor.pickupAddress.shiprocketLocationName = regResult.locationName;
+          vendor.shiprocketPickup = {
+            status: "pending",
+            locationName: regResult.locationName,
+            registeredAt: new Date(),
+            lastVerifiedAt: new Date(),
+            lastError: "Location registered with Shiprocket but not yet visible in pickup list. Re-verify after a few minutes.",
+          };
+        }
       } else {
-        vendor.shiprocketPickup = {
-          status: "failed",
-          locationName: regResult.locationName,
-          lastError: regResult.error,
-          lastVerifiedAt: new Date(),
-        };
+        // addpickup failed — check if the location was already registered under this name.
+        const verifyRes = await shiprocketService.verifyPickupLocation(regResult.locationName);
+        if (verifyRes.verified) {
+          vendor.shiprocket_pickup_code = verifyRes.locationName;
+          vendor.pickupAddress.shiprocketLocationName = verifyRes.locationName;
+          vendor.shiprocketPickup = {
+            status: verifyRes.isPendingPhone ? "pending_phone" : "registered",
+            locationName: verifyRes.locationName,
+            locationId: verifyRes.locationId ? String(verifyRes.locationId) : undefined,
+            registeredAt: vendor.shiprocketPickup?.registeredAt || new Date(),
+            lastVerifiedAt: new Date(),
+            phoneVerified: verifyRes.phoneVerified,
+            shiprocketStatus: verifyRes.shiprocketStatus,
+          };
+        } else {
+          vendor.shiprocketPickup = {
+            status: "failed",
+            locationName: regResult.locationName,
+            lastError: regResult.error,
+            lastVerifiedAt: new Date(),
+          };
+        }
       }
     } catch (shipErr) {
       console.error("Shiprocket location registration error:", shipErr.message);
@@ -732,6 +773,7 @@ router.put("/pickup-address", protectVendor, async (req, res) => {
     res.json({
       message: "Warehouse & Pickup address updated successfully!",
       pickupAddress: vendor.pickupAddress,
+      shiprocketPickup: vendor.shiprocketPickup,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -2059,77 +2101,91 @@ router.put(
       }
 
       const { status, trackingNumber, shippingCarrier, vendorNotes } = req.body;
+      const normalizedStatus = String(status || "")
+        .trim()
+        .toLowerCase();
+
+      // PF-01 SECURITY BOUNDARY: Vendors must NEVER be able to mark an order as delivered
+      // or trigger wallet settlement. Delivery confirmation comes exclusively from
+      // authenticated Shiprocket webhooks or authorized Admin Delivery Overrides.
+      if (
+        normalizedStatus === "delivered" ||
+        normalizedStatus.includes("deliver")
+      ) {
+        return res.status(403).json({
+          message:
+            "Vendors are not permitted to mark orders as delivered or trigger financial settlement. Delivery confirmation is synchronized automatically via Shiprocket tracking or authorized Admin override.",
+          code: "VENDOR_DELIVERY_STATUS_FORBIDDEN",
+        });
+      }
+
+      const permittedVendorStatuses = [
+        "pending",
+        "confirmed",
+        "processing",
+        "shipped",
+        "cancelled",
+      ];
+      if (!permittedVendorStatuses.includes(normalizedStatus)) {
+        return res.status(400).json({
+          message: `Invalid or unauthorized vendor order status '${status}'. Permitted values: ${permittedVendorStatuses.join(
+            ", "
+          )}.`,
+          code: "INVALID_VENDOR_ORDER_STATUS",
+        });
+      }
+
       const previousStatus = vendorOrder.status;
 
-      vendorOrder.status = status;
+      vendorOrder.status = normalizedStatus;
+      vendorOrder.fulfillmentStatus = normalizedStatus;
       if (trackingNumber) vendorOrder.trackingNumber = trackingNumber;
       if (shippingCarrier) vendorOrder.shippingCarrier = shippingCarrier;
       if (vendorNotes) vendorOrder.vendorNotes = vendorNotes;
 
-      // SHIPROCKET INTEGRATION
+      // SHIPROCKET INTEGRATION & CENTRALIZED REVERSAL
       const shiprocketService = require("../services/shiprocketService");
+      const {
+        reverseVendorOrderSettlement,
+      } = require("../services/settlementService");
 
-      if (status === "shipped") {
+      if (normalizedStatus === "shipped") {
         vendorOrder.shippedAt = new Date();
-      } else if (status === "cancelled" && previousStatus !== "cancelled") {
+        await vendorOrder.save();
+      } else if (
+        normalizedStatus === "cancelled" &&
+        previousStatus !== "cancelled"
+      ) {
         vendorOrder.cancelledAt = new Date();
 
         // 1. Cancel in Shiprocket if shipment exists and is not yet in-transit/delivered
-        const cancellableStatuses = ["pending", "processing", "pickup_pending", "pickup_scheduled", "pickup_failed"];
+        const cancellableStatuses = [
+          "pending",
+          "processing",
+          "pickup_pending",
+          "pickup_scheduled",
+          "pickup_failed",
+        ];
         const awbToCancel = vendorOrder.awbCode || vendorOrder.trackingNumber;
         if (awbToCancel && cancellableStatuses.includes(previousStatus)) {
           try {
             await shiprocketService.cancelShipment(awbToCancel);
           } catch (err) {
-            console.error(`Shiprocket Cancel Failed for AWB ${awbToCancel}:`, err.message);
+            console.error(
+              `Shiprocket Cancel Failed for AWB ${awbToCancel}:`,
+              err.message
+            );
           }
         }
 
-        // 2. Deduct from Vendor Pending Balance
-        const Vendor = require("../models/Vendor");
-        const vendor = await Vendor.findById(req.vendor._id);
-        if (vendor && vendor.wallet) {
-          vendor.wallet.pendingBalance = Math.max(
-            0,
-            (vendor.wallet.pendingBalance || 0) - vendorOrder.netAmount,
-          );
-
-          // Update metrics
-          vendor.metrics = vendor.metrics || {};
-          vendor.metrics.pendingOrders = Math.max(
-            0,
-            (vendor.metrics.pendingOrders || 0) - 1,
-          );
-
-          // Add transaction record for "Lost Revenue" (negative) or just info?
-          // If we use 'adjustment', positive amount might be confusing if it wasn't added to balance.
-          // Since we are REMOVING it from pending, maybe we shouldn't log it in 'transactions' list
-          // if that list is for REALIZED balance transactions.
-          // However, to show history, let's log it with 0 amount or indicating it was 'Cancelled'.
-          // Better: Log it as 0 change to main balance, but description says Cancelled.
-          // OR: Don't log to realized transactions at all.
-
-          // Based on user feedback, they saw "+1520" which is confusing.
-          // Let's log it as a negative adjustment to PENDING (but this schema is for wallet transactions).
-          // If we want to show it, let's make amount 0 so balance remains same.
-
-          //  if (!vendor.wallet.transactions) vendor.wallet.transactions = [];
-          //  vendor.wallet.transactions.push({
-          //   type: 'adjustment',
-          //   amount: 0, // Zero because it didn't affect realized balance
-          //   description: `Cancelled Pending Order #${vendorOrder._id.toString().slice(-8)}`,
-          //   orderId: vendorOrder._id,
-          //   status: 'completed',
-          //   balanceAfter: vendor.wallet.balance
-          // });
-
-          // ACTUALLY: The user screenshot showed "+1520" which implies the previous code put positive amount.
-          // To fix "why is it positive", we should probably NOT push to .transactions if it only affects PENDING.
-          // PENDING balance is usually a separate bucket.
-          // I will COMMENT OUT the transaction push for cancellation to avoid confusing the "Available Balance" history.
-
-          await vendor.save();
-        }
+        // 2. Deduct from Vendor Pending Balance via Centralized Settlement Service
+        await vendorOrder.save();
+        await reverseVendorOrderSettlement(vendorOrder._id, {
+          reason: "vendor_cancelled",
+          source: "vendor_manual",
+          newFulfillmentStatus: "cancelled",
+          recordPendingTransaction: false,
+        });
 
         // 3. Refund User Wallet (Fetch Order & User properly)
         const Order = require("../models/Order");
@@ -2146,7 +2202,9 @@ router.put(
             user.walletTransactions.push({
               type: "refund",
               amount: refundAmount,
-              description: `Refund for Cancelled Order Item #${vendorOrder._id.toString().slice(-8)} (Inc. Tax)`,
+              description: `Refund for Cancelled Order Item #${vendorOrder._id
+                .toString()
+                .slice(-8)} (Inc. Tax)`,
               date: new Date(),
             });
             await user.save();
@@ -2155,7 +2213,10 @@ router.put(
 
         // Dispatch ORDER_CANCELLED notification
         try {
-          const { dispatchVendorNotification, VENDOR_NOTIFICATION_EVENTS } = require("../services/vendorNotificationService");
+          const {
+            dispatchVendorNotification,
+            VENDOR_NOTIFICATION_EVENTS,
+          } = require("../services/vendorNotificationService");
           dispatchVendorNotification({
             eventType: VENDOR_NOTIFICATION_EVENTS.ORDER_CANCELLED,
             vendorId: req.vendor._id,
@@ -2165,136 +2226,44 @@ router.put(
               vendorOrderNumber: String(vendorOrder._id).slice(-8),
               cancelReason: "Cancelled by vendor partner",
             },
-          }).catch((e) => console.error("Error dispatching vendor cancel notification:", e.message));
+          }).catch((e) =>
+            console.error(
+              "Error dispatching vendor cancel notification:",
+              e.message
+            )
+          );
         } catch (notifErr) {
-          console.error("Failed to enqueue vendor cancel notification:", notifErr.message);
-        }
-      } else if (status === "delivered" && previousStatus !== "delivered") {
-        vendorOrder.deliveredAt = new Date();
-
-        // Credit vendor wallet when order is delivered
-        const vendor = await Vendor.findById(req.vendor._id);
-        if (vendor) {
-          if (!vendor.wallet) {
-            vendor.wallet = {
-              balance: 0,
-              pendingBalance: 0,
-              totalEarnings: 0,
-              totalCommissionPaid: 0,
-              totalPayouts: 0,
-              transactions: [],
-            };
-          }
-
-          // Move from pending to available balance
-          // Note: Net Amount is (Subtotal - Commission)
-
-          vendor.wallet.pendingBalance = Math.max(
-            0,
-            (vendor.wallet.pendingBalance || 0) - vendorOrder.netAmount,
+          console.error(
+            "Failed to enqueue vendor cancel notification:",
+            notifErr.message
           );
-
-          // Credit only the Net Amount? Or Credit Subtotal and Debit Commission?
-          // To make history clear:
-          // 1. Credit Subtotal (Order Earning)
-          // 2. Debit Commission (Commission)
-          // This matches the user's screenshot showing "Commission -120" and "Earning +2280".
-          // If Net is 2280, Subtotal must be 2400 (if 5% comm=120).
-          // Checking `vendorOrder.netAmount`: it is stored as one value.
-          // We can reconstruct if needed or if logic assumes netAmount is passed.
-          // Let's rely on stored fields: `vendorOrder.subtotal` and `vendorOrder.commission`.
-
-          // The previous code was `vendor.wallet.balance += vendorOrder.netAmount;`.
-          // If we want "Commission" entry in history, it must be purely cosmetic OR we change logic to Logic 1.
-
-          // Let's switch to Logic 1 for clearer history if user wants to see commission splits.
-          // Recalculate balance update:
-          // Remove old Logic 2 line above.
-
-          // New Logic:
-          // Balance = Balance + Subtotal - Commission
-          vendor.wallet.balance =
-            (vendor.wallet.balance || 0) +
-            (vendorOrder.subtotal || 0) -
-            (vendorOrder.commission || 0);
-
-          vendor.wallet.totalEarnings =
-            (vendor.wallet.totalEarnings || 0) + vendorOrder.netAmount;
-          vendor.wallet.totalCommissionPaid =
-            (vendor.wallet.totalCommissionPaid || 0) + vendorOrder.commission;
-
-          // Add transaction record 1: Order Earning (Credit Subtotal)
-          if (!vendor.wallet.transactions) vendor.wallet.transactions = [];
-
-          vendor.wallet.transactions.push({
-            type: "order_earning",
-            amount: vendorOrder.subtotal,
-            description: `Order #${vendorOrder._id.toString().slice(-8)} delivered`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter:
-              (vendor.wallet.balance || 0) + (vendorOrder.commission || 0), // Balance before commission deduction
-          });
-
-          // Add transaction record 2: Commission (Debit)
-          vendor.wallet.transactions.push({
-            type: "commission",
-            amount: -vendorOrder.commission, // Negative for deduction
-            description: `Commission for Order #${vendorOrder._id.toString().slice(-8)}`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter: vendor.wallet.balance,
-          });
-
-          // Update metrics
-          vendor.metrics = vendor.metrics || {};
-          vendor.metrics.completedOrders =
-            (vendor.metrics.completedOrders || 0) + 1;
-          vendor.metrics.pendingOrders = Math.max(
-            0,
-            (vendor.metrics.pendingOrders || 0) - 1,
-          );
-          vendor.metrics.totalRevenue =
-            (vendor.metrics.totalRevenue || 0) + vendorOrder.subtotal;
-
-          await vendor.save();
         }
-
-        // Update payout status
-        vendorOrder.payoutStatus = "completed";
+      } else {
+        await vendorOrder.save();
       }
 
-      await vendorOrder.save();
-
-      // Sync status back to main Order
-      // Check if all vendor orders for this order have the same status
+      // Sync non-delivery status back to main Order
       const allVendorOrders = await VendorOrder.find({
         order: vendorOrder.order,
       });
-      const allSameStatus = allVendorOrders.every((vo) => vo.status === status);
+      const allSameStatus = allVendorOrders.every(
+        (vo) => vo.status === normalizedStatus
+      );
 
       if (allSameStatus && allVendorOrders.length > 0) {
         const Order = require("../models/Order");
         const mainOrder = await Order.findById(vendorOrder.order);
 
         if (mainOrder) {
-          // Map vendor status to main order status
           const reverseStatusMap = {
             processing: "Processing",
             shipped: "Shipped",
-            delivered: "Delivered",
             cancelled: "Cancelled",
           };
 
-          const newMainStatus = reverseStatusMap[status];
+          const newMainStatus = reverseStatusMap[normalizedStatus];
           if (newMainStatus && mainOrder.status !== newMainStatus) {
             mainOrder.status = newMainStatus;
-
-            if (status === "delivered") {
-              mainOrder.isDelivered = true;
-              mainOrder.deliveredAt = new Date();
-            }
-
             await mainOrder.save();
           }
         }
@@ -2409,76 +2378,15 @@ router.post(
         }
       }
 
-      // 2. Debit the Vendor (based on payment status)
-      const vendor = await Vendor.findById(req.vendor._id);
-      if (vendor) {
-        // Initialize wallet if needed
-        if (!vendor.wallet) {
-          vendor.wallet = {
-            balance: 0,
-            pendingBalance: 0,
-            totalEarnings: 0,
-            totalCommissionPaid: 0,
-            totalPayouts: 0,
-            transactions: [],
-          };
-        }
-
-        if (vendorOrder.payoutStatus === "completed") {
-          // Order was already delivered and credited - deduct from balance
-          // Allow negative balance
-          vendor.wallet.balance =
-            (vendor.wallet.balance || 0) - vendorOrder.netAmount;
-          vendor.wallet.totalEarnings = Math.max(
-            0,
-            (vendor.wallet.totalEarnings || 0) - vendorOrder.netAmount,
-          );
-          // Refund commission as well
-          vendor.wallet.totalCommissionPaid = Math.max(
-            0,
-            (vendor.wallet.totalCommissionPaid || 0) - vendorOrder.commission,
-          );
-
-          // Add refund debit transaction
-          vendor.wallet.transactions.push({
-            type: "refund_debit",
-            amount: -vendorOrder.netAmount,
-            description: `Refund Deduction for Order #${vendorOrder._id.toString().slice(-8)}`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter: vendor.wallet.balance,
-          });
-        } else {
-          // Order was in pending - deduct from pending balance
-          vendor.wallet.pendingBalance = Math.max(
-            0,
-            (vendor.wallet.pendingBalance || 0) - vendorOrder.netAmount,
-          );
-
-          // Add pending refund transaction
-          vendor.wallet.transactions.push({
-            type: "pending_cancelled",
-            amount: -vendorOrder.netAmount,
-            description: `Pending Order #${vendorOrder._id.toString().slice(-8)} refunded`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter: vendor.wallet.balance,
-          });
-        }
-
-        // Update metrics
-        vendor.metrics = vendor.metrics || {};
-        vendor.metrics.refundedOrders =
-          (vendor.metrics.refundedOrders || 0) + 1;
-
-        await vendor.save();
-      }
-
-      // 3. Update Order Statuses
-      vendorOrder.status = "returned"; // or 'refunded'
-      vendorOrder.returnStatus = "Completed";
-      vendorOrder.payoutStatus = "refunded"; // new status
-      await vendorOrder.save();
+      // 2. Debit the Vendor & Update Order Statuses via Centralized Settlement Service
+      const { reverseVendorOrderSettlement } = require("../services/settlementService");
+      await reverseVendorOrderSettlement(vendorOrder._id, {
+        reason: "vendor_refund",
+        source: "vendor_refund",
+        newFulfillmentStatus: "returned",
+        newReturnStatus: "Completed",
+        recordPendingTransaction: true,
+      });
 
       // Check if main order should also be marked refunded
       const Order = require("../models/Order");
@@ -2661,83 +2569,24 @@ router.put("/returns/:id", protectVendor, approvedVendor, async (req, res) => {
         }
       }
 
-      // 2. Debit the Vendor
-      const vendor = await Vendor.findById(req.vendor._id);
-      if (vendor) {
-        if (!vendor.wallet) {
-          vendor.wallet = {
-            balance: 0,
-            pendingBalance: 0,
-            totalEarnings: 0,
-            totalCommissionPaid: 0,
-            totalPayouts: 0,
-            transactions: [],
-          };
-        }
-
-        const deductionAmount =
-          vendorOrder.netAmount ||
-          vendorOrder.subtotal - vendorOrder.commission;
-
-        if (vendorOrder.payoutStatus === "completed") {
-          // Allow negative balance
-          vendor.wallet.balance =
-            (vendor.wallet.balance || 0) - deductionAmount;
-          vendor.wallet.totalEarnings = Math.max(
-            0,
-            (vendor.wallet.totalEarnings || 0) - deductionAmount,
-          );
-          vendor.wallet.totalCommissionPaid = Math.max(
-            0,
-            (vendor.wallet.totalCommissionPaid || 0) - vendorOrder.commission,
-          );
-
-          vendor.wallet.transactions.push({
-            type: "refund_debit",
-            amount: -deductionAmount,
-            description: `Refund Deduction for Order #${vendorOrder._id.toString().slice(-8)} (Vendor Status Update)`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter: vendor.wallet.balance,
-          });
-        } else {
-          vendor.wallet.pendingBalance = Math.max(
-            0,
-            (vendor.wallet.pendingBalance || 0) - deductionAmount,
-          );
-
-          vendor.wallet.transactions.push({
-            type: "pending_cancelled",
-            amount: -deductionAmount,
-            description: `Pending Order #${vendorOrder._id.toString().slice(-8)} refunded (Vendor Status Update)`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter: vendor.wallet.balance,
-          });
-        }
-
-        // Update metrics
-        vendor.metrics = vendor.metrics || {};
-        vendor.metrics.refundedOrders =
-          (vendor.metrics.refundedOrders || 0) + 1;
-        // Deduct revenue and commission from metrics
-        vendor.metrics.totalRevenue = Math.max(
-          0,
-          (vendor.metrics.totalRevenue || 0) - vendorOrder.subtotal,
-        );
-        vendor.metrics.totalCommission = Math.max(
-          0,
-          (vendor.metrics.totalCommission || 0) - vendorOrder.commission,
-        );
-
-        await vendor.save();
-      }
-      vendorOrder.payoutStatus = "refunded";
+      // 2. Debit the Vendor via Centralized Settlement Service
+      const { reverseVendorOrderSettlement } = require("../services/settlementService");
+      await reverseVendorOrderSettlement(vendorOrder._id, {
+        reason: "vendor_return_completed",
+        source: "vendor_return",
+        newFulfillmentStatus: "returned",
+        newReturnStatus: normalizedStatus,
+        recordPendingTransaction: true,
+      });
       // --- FINANCIAL REFUND LOGIC END ---
 
       vendorOrder.status = "returned";
+      vendorOrder.fulfillmentStatus = "returned";
+      vendorOrder.settlementStatus = "reversed";
+      vendorOrder.payoutStatus = "refunded";
     } else if (normalizedStatus === "Approved") {
       vendorOrder.status = "returned";
+      vendorOrder.fulfillmentStatus = "returned";
     }
 
     vendorOrder.returnStatus = normalizedStatus;
@@ -2876,9 +2725,12 @@ router.get("/payouts", protectVendor, approvedVendor, async (req, res) => {
 
     const payouts = await VendorOrder.find({
       vendor: vendorId,
-      payoutStatus: { $in: ["processing", "completed"] },
+      $or: [
+        { settlementStatus: "settled" },
+        { payoutStatus: { $in: ["processing", "completed", "paid"] } },
+      ],
     }).select(
-      "subtotal commission netAmount payoutStatus payoutDate payoutReference createdAt",
+      "subtotal commission netAmount status fulfillmentStatus settlementStatus settledAt payoutStatus payoutDate payoutReference createdAt",
     );
 
     const summary = await VendorOrder.aggregate([
@@ -2899,7 +2751,7 @@ router.get("/payouts", protectVendor, approvedVendor, async (req, res) => {
 
 // ================== WALLET ROUTES ==================
 
-// @desc    Get wallet details
+// @desc    Get wallet details (Strictly Read-Only — zero database writes)
 // @route   GET /api/vendors/wallet
 // @access  Private/Vendor
 router.get("/wallet", protectVendor, async (req, res) => {
@@ -2912,55 +2764,37 @@ router.get("/wallet", protectVendor, async (req, res) => {
       return res.status(404).json({ message: "Vendor not found" });
     }
 
-    // Initialize wallet if it doesn't exist
-    if (!vendor.wallet) {
-      vendor.wallet = {
-        balance: 0,
-        pendingBalance: 0,
-        totalEarnings: 0,
-        totalCommissionPaid: 0,
-        totalPayouts: 0,
-        transactions: [],
-      };
-      await vendor.save();
-    }
+    const { computeVendorWalletBreakdown } = require("../services/settlementService");
+    const breakdown = await computeVendorWalletBreakdown(req.vendor._id);
 
-    // Calculate ACTUAL pending balance from non-delivered/non-cancelled/non-returned orders
-    // This ensures accuracy regardless of any legacy data issues
-    const pendingOrders = await VendorOrder.find({
-      vendor: req.vendor._id,
-      status: { $nin: ["delivered", "cancelled", "returned"] },
-    });
-    const actualPendingBalance = pendingOrders.reduce(
-      (sum, order) => sum + (order.netAmount || 0),
-      0,
-    );
-
-    // If there's a mismatch, auto-fix the wallet
-    if (vendor.wallet.pendingBalance !== actualPendingBalance) {
-      console.log(
-        `Auto-fixing pendingBalance for vendor ${req.vendor._id}: ${vendor.wallet.pendingBalance} -> ${actualPendingBalance}`,
-      );
-      vendor.wallet.pendingBalance = actualPendingBalance;
-      await vendor.save();
-    }
-
-    // Get recent transactions (last 50)
-    const transactions =
-      vendor.wallet?.transactions?.slice(-50).reverse() || [];
-
-    console.log(
-      `Wallet request for vendor ${vendor._id}: ${transactions.length} transactions, pendingBalance: ${actualPendingBalance}`,
-    );
+    const allTxns = vendor.wallet?.transactions || [];
+    const transactions = allTxns.slice(-50).reverse();
+    const payoutRequests = allTxns
+      .filter((t) => t.type === "payout")
+      .slice(-30)
+      .reverse();
 
     res.json({
-      balance: vendor.wallet?.balance || 0,
-      pendingBalance: actualPendingBalance,
-      totalEarnings: vendor.wallet?.totalEarnings || 0,
-      totalCommissionPaid: vendor.wallet?.totalCommissionPaid || 0,
-      totalPayouts: vendor.wallet?.totalPayouts || 0,
+      balance: breakdown.availableBalance,
+      availableBalance: breakdown.availableBalance,
+      reservedBalance: breakdown.reservedBalance,
+      pendingBalance: breakdown.pendingBalance,
+      pendingFulfillmentBalance: breakdown.pendingFulfillmentBalance,
+      holdBalance: breakdown.holdBalance,
+      awaitingCodRemittanceBalance: breakdown.awaitingCodRemittanceBalance,
+      totalEarnings: breakdown.totalEarnings,
+      totalCommissionPaid: breakdown.totalCommissionPaid,
+      totalPayouts: breakdown.totalDisbursed,
+      totalDisbursed: breakdown.totalDisbursed,
+      reconciliationDebt: breakdown.reconciliationDebt,
+      payoutsFrozen: breakdown.payoutsFrozen,
+      payoutsFrozenReason: breakdown.payoutsFrozenReason,
+      invariantBalanced: breakdown.invariantBalanced,
       lastPayoutDate: vendor.wallet?.lastPayoutDate,
       commissionRate: vendor.commissionRate,
+      payoutPolicyNotice:
+        "All payout requests are subject to Admin review and approval. Funds are disbursed only after verification by the Siraba Organic Admin team.",
+      payoutRequests,
       transactions,
     });
   } catch (error) {
@@ -2969,7 +2803,7 @@ router.get("/wallet", protectVendor, async (req, res) => {
   }
 });
 
-// @desc    Request payout
+// @desc    Submit a payout request for Admin review (reserves balance atomically; never transfers funds)
 // @route   POST /api/vendors/wallet/payout
 // @access  Private/Vendor (Approved)
 router.post(
@@ -2978,54 +2812,30 @@ router.post(
   approvedVendor,
   async (req, res) => {
     try {
-      const { amount } = req.body;
-      const vendor = await Vendor.findById(req.vendor._id);
+      const { requestVendorPayout } = require("../services/settlementService");
+      const idempotencyKey =
+        req.headers?.["idempotency-key"] ||
+        req.headers?.["x-idempotency-key"] ||
+        req.body?.idempotencyKey ||
+        null;
 
-      if (!amount || amount <= 0) {
-        return res.status(400).json({ message: "Invalid payout amount" });
-      }
-
-      if (amount > vendor.wallet.balance) {
-        return res.status(400).json({ message: "Insufficient balance" });
-      }
-
-      // Minimum payout check
-      if (amount < 500) {
-        return res
-          .status(400)
-          .json({ message: "Minimum payout amount is ₹500" });
-      }
-
-      // Check if bank details are complete
-      if (!vendor.bankDetails?.accountNumber || !vendor.bankDetails?.ifscCode) {
-        return res
-          .status(400)
-          .json({ message: "Please complete bank details first" });
-      }
-
-      // Deduct from balance
-      vendor.wallet.balance -= amount;
-      vendor.wallet.totalPayouts += amount;
-
-      // Add transaction
-      vendor.wallet.transactions.push({
-        type: "payout",
-        amount: -amount,
-        description: `Payout requested to bank account ending ${vendor.bankDetails.accountNumber.slice(
-          -4,
-        )}`,
-        status: "pending",
-        balanceAfter: vendor.wallet.balance,
+      const result = await requestVendorPayout(req.vendor._id, req.body?.amount, {
+        idempotencyKey,
       });
-
-      await vendor.save();
-
       res.json({
-        message: "Payout request submitted successfully",
-        newBalance: vendor.wallet.balance,
+        message: result.message,
+        newBalance: result.newBalance,
+        reservedBalance: result.reservedBalance,
+        transactionId: result.transactionId,
+        status: result.status,
+        idempotentReplay: Boolean(result.idempotentReplay),
       });
     } catch (error) {
-      res.status(500).json({ message: error.message });
+      const status = error.statusCode || 500;
+      res.status(status).json({
+        message: error.message,
+        code: error.code || "PAYOUT_REQUEST_FAILED",
+      });
     }
   },
 );

@@ -13,6 +13,8 @@ const { calculateShipping } = require("./shippingRoutes");
 const shiprocketService = require("../services/shiprocketService");
 const GSTSettings = require("../models/GSTSettings");
 const {
+  CUSTOMER_PRODUCT_GST_RATE,
+  GST_RATE_DECIMAL,
   resolveProductTaxRate,
   calculateLineItemTax,
   determineJurisdiction,
@@ -99,9 +101,7 @@ router.post("/", protect, async (req, res) => {
 
     // Fetch GST settings for authoritative tax rate resolution
     const gstSettings = await GSTSettings.getInstance();
-    const effectiveGstRate = gstSettings.gst_enabled
-      ? ((gstSettings.default_gst_percentage !== undefined ? gstSettings.default_gst_percentage : 18) / 100)
-      : 0;
+    const effectiveGstRate = gstSettings.gst_enabled ? GST_RATE_DECIMAL : 0;
 
     for (const item of orderItems) {
       const dbProduct = await Product.findById(item.product);
@@ -158,7 +158,7 @@ router.post("/", protect, async (req, res) => {
     const isInterState = determineJurisdiction(supplierState, customerState).isInterState;
 
     // Check if any product has custom rate or non-default rate
-    const hasCustomRates = verifiedOrderItems.some(i => i.taxRate !== (gstSettings.default_gst_percentage || 18));
+    const hasCustomRates = verifiedOrderItems.some(i => i.taxRate !== CUSTOMER_PRODUCT_GST_RATE);
 
     // Allocate discount and compute line-level tax snapshots
     let remainingDiscount = verifiedDiscountAmount;
@@ -373,13 +373,12 @@ router.post("/", protect, async (req, res) => {
         vendor?.commissionRate !== undefined && vendor?.commissionRate !== null
           ? vendor.commissionRate
           : getCommissionRate(vendor?.subscription?.plan || "starter");
-      const commission = (vendorData.subtotal * commissionRate) / 100;
-      const netAmount = vendorData.subtotal - commission;
 
       const vendorSupplierState = vendor?.address?.state || vendor?.pickupAddress?.state || supplierState;
       const vendorIsInterState = determineJurisdiction(vendorSupplierState, customerState).isInterState;
 
       let vendorTaxTotal = 0;
+      let vendorDiscountTotal = 0;
       for (const vItem of vendorData.items) {
         const matchedVerified = verifiedOrderItems.find(vi => vi.product.toString() === vItem.product.toString());
         const itemDiscount = matchedVerified ? (matchedVerified.discountAmount || 0) : 0;
@@ -398,12 +397,32 @@ router.post("/", protect, async (req, res) => {
         vItem.sgstAmount = vLineTax.sgstAmount;
         vItem.igstAmount = vLineTax.igstAmount;
 
+        vendorDiscountTotal = Math.round((vendorDiscountTotal + vLineTax.discount) * 100) / 100;
         vendorTaxTotal = Math.round((vendorTaxTotal + vLineTax.taxAmount) * 100) / 100;
       }
 
+      // PF-10: Apportion order-level coupon/discounts accurately to VendorOrder
+      const grossSubtotal = Math.round(vendorData.subtotal * 100) / 100;
+      const discountShare = Math.min(grossSubtotal, Math.round(vendorDiscountTotal * 100) / 100);
+      const discountFundedBy =
+        discountShare > 0
+          ? req.body?.discountFundedBy === "platform"
+            ? "platform"
+            : "vendor"
+          : "none";
+      const platformDiscountSubsidy =
+        discountFundedBy === "platform" ? discountShare : 0;
+      const attributableSubtotal =
+        discountFundedBy === "platform"
+          ? grossSubtotal
+          : Math.max(0, Math.round((grossSubtotal - discountShare) * 100) / 100);
+
+      const commission = Math.round(((attributableSubtotal * commissionRate) / 100) * 100) / 100;
+      const netAmount = Math.round((attributableSubtotal - commission) * 100) / 100;
+
       const vendorTax = hasCustomRates ? vendorTaxTotal : (
         verifiedItemsPrice > 0
-          ? Math.round(((vendorData.subtotal / verifiedItemsPrice) * verifiedTaxPrice) * 100) / 100
+          ? Math.round(((grossSubtotal / verifiedItemsPrice) * verifiedTaxPrice) * 100) / 100
           : 0
       );
 
@@ -420,18 +439,27 @@ router.post("/", protect, async (req, res) => {
       // Extract vendor shipping breakdown
       const vBreakdown = shippingBreakdownMap.get(vendorId);
       const shippingThresholdAtOrder = vBreakdown?.threshold || 999;
-      const isFreeShippingEligible = vBreakdown?.isFreeShippingEligible || (vendorData.subtotal >= shippingThresholdAtOrder);
+      const isFreeShippingEligible = vBreakdown?.isFreeShippingEligible || (attributableSubtotal >= shippingThresholdAtOrder);
       const customerShippingCharge = vBreakdown?.customerShippingCharge !== undefined ? vBreakdown.customerShippingCharge : (isFreeShippingEligible ? 0 : 66);
       const estimatedShippingCost = vBreakdown?.estimatedShippingCost || 66;
       const shippingSubsidy = vBreakdown?.shippingSubsidy !== undefined ? vBreakdown.shippingSubsidy : Math.max(0, estimatedShippingCost - customerShippingCharge);
-      const estimatedGatewayFee = Math.round(vendorData.subtotal * 0.0236 * 100) / 100;
+      const estimatedGatewayFee = Math.round(attributableSubtotal * 0.0236 * 100) / 100;
       const expectedNetContribution = Math.round((customerShippingCharge + commission - estimatedShippingCost - estimatedGatewayFee) * 100) / 100;
+
+      // PF-10: Do NOT add pending earnings before online payment capture succeeds
+      const isUnpaidOnlineOrder =
+        (paymentMethod === "Online" || paymentMethod === "Razorpay") &&
+        !createdOrder.isPaid;
 
       const vendorOrder = new VendorOrder({
         order: createdOrder._id,
         vendor: vendorId,
         items: vendorData.items,
-        subtotal: vendorData.subtotal,
+        grossSubtotal,
+        discountShare,
+        discountFundedBy,
+        platformDiscountSubsidy,
+        subtotal: attributableSubtotal,
         tax: vendorTax,
         taxBreakdown: vendorTaxBreakdown,
         commission: commission,
@@ -449,6 +477,9 @@ router.post("/", protect, async (req, res) => {
         expectedNetContribution,
 
         status: "pending",
+        fulfillmentStatus: "pending",
+        settlementStatus: isUnpaidOnlineOrder ? "awaiting_payment" : "pending",
+        payoutStatus: "pending",
         shippingAddress: {
           name: verifiedShippingAddress.name || "",
           address: verifiedShippingAddress.address || "",
@@ -473,7 +504,11 @@ router.post("/", protect, async (req, res) => {
         if (!vendor.wallet) {
           vendor.wallet = {
             balance: 0,
+            reservedBalance: 0,
             pendingBalance: 0,
+            holdBalance: 0,
+            awaitingCodRemittanceBalance: 0,
+            reconciliationDebt: 0,
             totalEarnings: 0,
             totalCommissionPaid: 0,
             totalPayouts: 0,
@@ -481,9 +516,11 @@ router.post("/", protect, async (req, res) => {
           };
         }
 
-        // Add to pending balance
-        vendor.wallet.pendingBalance =
-          (vendor.wallet.pendingBalance || 0) + netAmount;
+        // PF-10: Only add to pendingBalance immediately if payment is not awaiting online capture
+        if (!isUnpaidOnlineOrder) {
+          vendor.wallet.pendingBalance =
+            Math.round(((vendor.wallet.pendingBalance || 0) + netAmount) * 100) / 100;
+        }
 
         await vendor.save();
       }
@@ -956,151 +993,84 @@ router.get("/analytics", protect, admin, async (req, res) => {
   }
 });
 
-// @desc    Update order status
+// @desc    Update order status (Ordinary Admin Order Status Endpoint)
 // @route   PUT /api/orders/:id/status
 // @access  Private/Admin
+// NOTE: Per Admin Delivery Control Policy, ordinary manual "Mark as Delivered" on parent
+// orders is disabled. Normal delivery confirmation comes exclusively from Shiprocket
+// webhooks; exceptional cases require the permission-controlled per-VendorOrder override
+// endpoint (POST /api/admin/vendor-orders/:id/delivery-override) with a mandatory reason.
 router.put("/:id/status", protect, admin, async (req, res) => {
   try {
+    const rawStatus = String(req.body?.status || "").trim();
+    const lowerStatus = rawStatus.toLowerCase();
+
+    // PF-12: Case-insensitive & whitespace-normalized delivery block
+    if (lowerStatus === "delivered" || lowerStatus.includes("deliver")) {
+      return res.status(400).json({
+        message:
+          "Ordinary manual 'Mark as Delivered' on parent orders is disabled. Normal delivery confirmation is synchronized via Shiprocket webhooks. For exceptional cases, use the per-VendorOrder Administrative Delivery Override with a mandatory reason.",
+        code: "MANUAL_DELIVERY_DISABLED_USE_OVERRIDE",
+      });
+    }
+
+    const canonicalStatusMap = {
+      pending: "Pending",
+      processing: "Processing",
+      shipped: "Shipped",
+      "out for delivery": "Out for Delivery",
+      cancelled: "Cancelled",
+    };
+
+    const canonicalOrderStatus = canonicalStatusMap[lowerStatus];
+    if (!canonicalOrderStatus) {
+      return res.status(400).json({
+        message: `Invalid order status '${rawStatus}'. Permitted values: Pending, Processing, Shipped, Out for Delivery, Cancelled.`,
+        code: "INVALID_ORDER_STATUS",
+      });
+    }
+
     const order = await Order.findById(req.params.id);
     if (!order) {
       return res.status(404).json({ message: "Order not found" });
     }
 
-    const previousStatus = order.status;
-    order.status = req.body.status;
-
-    if (req.body.status === "Delivered" || req.body.status === "delivered") {
-      order.isDelivered = true;
-      order.deliveredAt = new Date();
-      if (!order.isPaid) {
-        order.isPaid = true;
-        order.paidAt = new Date();
-      }
-    }
-
+    order.status = canonicalOrderStatus;
     const updatedOrder = await order.save();
 
-    // Map main order status to vendor order status
+    // Map main order status to vendor order status (Delivered is excluded)
     const statusMap = {
+      Pending: "pending",
       Processing: "processing",
       Shipped: "shipped",
       "Out for Delivery": "shipped",
-      Delivered: "delivered",
       Cancelled: "cancelled",
     };
 
     const VendorOrder = require("../models/VendorOrder");
-    const Vendor = require("../models/Vendor");
+    const { reverseVendorOrderSettlement } = require("../services/settlementService");
     const vendorOrders = await VendorOrder.find({ order: order._id });
 
-    // Sync all VendorOrder statuses
+    // Sync non-delivery VendorOrder statuses
     for (const vendorOrder of vendorOrders) {
-      const mappedStatus = statusMap[req.body.status] || vendorOrder.status;
+      const mappedStatus = statusMap[canonicalOrderStatus] || vendorOrder.status;
 
       // Only update if status actually changes
       if (vendorOrder.status !== mappedStatus) {
-        vendorOrder.status = mappedStatus;
-
-        if (mappedStatus === "shipped") {
-          vendorOrder.shippedAt = new Date();
-        } else if (mappedStatus === "cancelled") {
-          vendorOrder.cancelledAt = new Date();
-          // Deduct from pending balance
-          const vendor = await Vendor.findById(vendorOrder.vendor);
-          if (vendor && vendor.wallet) {
-            vendor.wallet.pendingBalance = Math.max(
-              0,
-              (vendor.wallet.pendingBalance || 0) - vendorOrder.netAmount,
-            );
-            await vendor.save();
+        if (mappedStatus === "cancelled") {
+          await reverseVendorOrderSettlement(vendorOrder._id, {
+            reason: "admin_cancelled",
+            source: "admin_manual",
+            newFulfillmentStatus: "cancelled",
+            recordPendingTransaction: false,
+          });
+        } else {
+          vendorOrder.status = mappedStatus;
+          vendorOrder.fulfillmentStatus = mappedStatus;
+          if (mappedStatus === "shipped") {
+            vendorOrder.shippedAt = new Date();
           }
-        }
-
-        await vendorOrder.save();
-      }
-    }
-
-    // Also update related VendorOrders and credit wallets if delivered
-    if (
-      (req.body.status === "Delivered" || req.body.status === "delivered") &&
-      previousStatus !== "Delivered" &&
-      previousStatus !== "delivered"
-    ) {
-      const vendorOrders = await VendorOrder.find({ order: order._id });
-
-      for (const vendorOrder of vendorOrders) {
-        if (vendorOrder.status !== "delivered") {
-          vendorOrder.status = "delivered";
-          vendorOrder.deliveredAt = new Date();
-          vendorOrder.payoutStatus = "completed";
           await vendorOrder.save();
-
-          // Credit vendor wallet
-          const vendor = await Vendor.findById(vendorOrder.vendor);
-          if (vendor) {
-            // Initialize wallet if not exists
-            if (!vendor.wallet) {
-              vendor.wallet = {
-                balance: 0,
-                pendingBalance: 0,
-                totalEarnings: 0,
-                totalCommissionPaid: 0,
-                totalPayouts: 0,
-                transactions: [],
-              };
-            }
-
-            // Move from pending to available balance
-            vendor.wallet.pendingBalance = Math.max(
-              0,
-              (vendor.wallet.pendingBalance || 0) - vendorOrder.netAmount,
-            );
-            vendor.wallet.balance =
-              (vendor.wallet.balance || 0) + vendorOrder.netAmount;
-            vendor.wallet.totalEarnings =
-              (vendor.wallet.totalEarnings || 0) + vendorOrder.netAmount;
-            vendor.wallet.totalCommissionPaid =
-              (vendor.wallet.totalCommissionPaid || 0) + vendorOrder.commission;
-
-            // Add transaction record for earnings
-            vendor.wallet.transactions.push({
-              type: "order_earning",
-              amount: vendorOrder.netAmount,
-              description: `Order #${vendorOrder._id
-                .toString()
-                .slice(-8)} delivered`,
-              orderId: vendorOrder._id,
-              status: "completed",
-              balanceAfter: vendor.wallet.balance,
-            });
-
-            // Add commission deduction transaction
-            vendor.wallet.transactions.push({
-              type: "commission",
-              amount: vendorOrder.commission,
-              description: `Commission for Order #${vendorOrder._id
-                .toString()
-                .slice(-8)}`,
-              orderId: vendorOrder._id,
-              status: "completed",
-              balanceAfter: vendor.wallet.balance,
-            });
-
-            // Update metrics
-            vendor.metrics = vendor.metrics || {};
-            vendor.metrics.completedOrders =
-              (vendor.metrics.completedOrders || 0) + 1;
-            vendor.metrics.pendingOrders = Math.max(
-              0,
-              (vendor.metrics.pendingOrders || 0) - 1,
-            );
-            vendor.metrics.totalRevenue =
-              (vendor.metrics.totalRevenue || 0) + vendorOrder.subtotal;
-            vendor.metrics.totalCommission =
-              (vendor.metrics.totalCommission || 0) + vendorOrder.commission;
-
-            await vendor.save();
-          }
         }
       }
     }
@@ -1404,71 +1374,20 @@ router.post("/:id/cancel", protect, async (req, res) => {
 
     await order.save();
 
-    // 2. Update Vendor Orders & Remove Commission
-    // COMMISSION POLICY: Vendor does NOT receive commission for cancelled orders
-    // The commission is deducted from vendor's pending balance since order is not completed
+    // 2. Update Vendor Orders & Remove Commission via Centralized Settlement Service
     const VendorOrder = require("../models/VendorOrder");
+    const { reverseVendorOrderSettlement } = require("../services/settlementService");
     const vendorOrders = await VendorOrder.find({ order: order._id });
 
     for (const vendorOrder of vendorOrders) {
       try {
         if (vendorOrder.status !== "cancelled") {
-          vendorOrder.status = "cancelled";
-          vendorOrder.cancelledAt = new Date();
-
-          // Deduct from Vendor Pending Balance
-          // IMPORTANT: netAmount includes the vendor's earnings after commission deduction
-          // By removing this from pendingBalance, we ensure vendor doesn't get paid for cancelled orders
-          const Vendor = require("../models/Vendor");
-          const vendor = await Vendor.findById(vendorOrder.vendor);
-
-          if (vendor) {
-            // Ensure wallet exists
-            if (!vendor.wallet) {
-              vendor.wallet = {
-                balance: 0,
-                pendingBalance: 0,
-                totalEarnings: 0,
-                totalCommissionPaid: 0,
-                totalPayouts: 0,
-                transactions: [],
-              };
-            }
-            if (!vendor.wallet.transactions) vendor.wallet.transactions = [];
-
-            // Deduct netAmount from pending balance
-            // This ensures the vendor does NOT receive commission for cancelled sale
-            vendor.wallet.pendingBalance = Math.max(
-              0,
-              (vendor.wallet.pendingBalance || 0) - vendorOrder.netAmount,
-            );
-
-            // Add transaction record for transparency
-            vendor.wallet.transactions.push({
-              type: "adjustment", // Changed from 'pending_cancelled' to match enum if strict, though Schema has 'adjustment'
-              amount: vendorOrder.netAmount,
-              description: `User Cancelled Order #${vendorOrder._id.toString().slice(-8)} - Commission Adjusted`,
-              orderId: vendorOrder._id,
-              status: "completed",
-              balanceAfter: vendor.wallet.balance,
-            });
-
-            // Update metrics
-            if (!vendor.metrics) vendor.metrics = {};
-            vendor.metrics.pendingOrders = Math.max(
-              0,
-              (vendor.metrics.pendingOrders || 0) - 1,
-            );
-            vendor.metrics.cancelledOrders =
-              (vendor.metrics.cancelledOrders || 0) + 1;
-
-            await vendor.save();
-          }
+          const previousVoStatus = vendorOrder.status;
 
           // Cancel Shiprocket shipment if AWB exists and not yet in-transit/delivered
           const cancellableStatuses = ["pending", "processing", "pickup_pending", "pickup_scheduled", "pickup_failed"];
           const awbToCancel = vendorOrder.awbCode || vendorOrder.trackingNumber;
-          if (awbToCancel && cancellableStatuses.includes(vendorOrder.status)) {
+          if (awbToCancel && cancellableStatuses.includes(previousVoStatus)) {
             try {
               const shiprocketService = require("../services/shiprocketService");
               await shiprocketService.cancelShipment(awbToCancel);
@@ -1477,7 +1396,12 @@ router.post("/:id/cancel", protect, async (req, res) => {
             }
           }
 
-          await vendorOrder.save();
+          await reverseVendorOrderSettlement(vendorOrder._id, {
+            reason: "user_cancelled",
+            source: "user_cancel",
+            newFulfillmentStatus: "cancelled",
+            recordPendingTransaction: true,
+          });
 
           // Dispatch Vendor Cancellation Notification
           if (vendorOrder.vendor) {
@@ -1598,86 +1522,20 @@ router.post("/:id/admin/refund", protect, admin, async (req, res) => {
       }
     }
 
-    // 2. Debit All Vendors & Adjust Commission
-    // COMMISSION ADJUSTMENT: Admin can recover funds and adjust commission
-    // - For COMPLETED orders: Deduct from vendor's available balance (even if negative)
-    // - For PENDING orders: Deduct from vendor's pending balance
-    // - Commission is NOT retained by vendor for refunded orders
+    // 2. Debit All Vendors & Adjust Commission via Centralized Settlement Service
     const VendorOrder = require("../models/VendorOrder");
+    const { reverseVendorOrderSettlement } = require("../services/settlementService");
     const vendorOrders = await VendorOrder.find({ order: order._id });
 
     for (const vendorOrder of vendorOrders) {
       if (vendorOrder.returnStatus !== "Completed") {
-        const Vendor = require("../models/Vendor");
-        const vendor = await Vendor.findById(vendorOrder.vendor);
-
-        if (vendor) {
-          // Initialize wallet if needed
-          if (!vendor.wallet) {
-            vendor.wallet = {
-              balance: 0,
-              pendingBalance: 0,
-              totalEarnings: 0,
-              totalCommissionPaid: 0,
-              totalPayouts: 0,
-              transactions: [],
-            };
-          }
-
-          if (vendorOrder.payoutStatus === "completed") {
-            // Order was delivered - deduct from available balance
-            // COMMISSION ADJUSTMENT: Deduct netAmount (vendor's earnings after commission)
-            // This effectively reverses both the vendor's earnings AND the commission deduction
-            vendor.wallet.balance =
-              (vendor.wallet.balance || 0) - vendorOrder.netAmount;
-
-            // Adjust total earnings and commission paid metrics
-            vendor.wallet.totalEarnings = Math.max(
-              0,
-              (vendor.wallet.totalEarnings || 0) - vendorOrder.netAmount,
-            );
-            vendor.wallet.totalCommissionPaid = Math.max(
-              0,
-              (vendor.wallet.totalCommissionPaid || 0) - vendorOrder.commission,
-            );
-
-            vendor.wallet.transactions.push({
-              type: "admin_refund_debit",
-              amount: -vendorOrder.netAmount, // Negative amount for debit
-              description: `Admin Refund - Commission Adjusted for Order #${vendorOrder._id.toString().slice(-8)}`,
-              orderId: vendorOrder._id,
-              status: "completed",
-              balanceAfter: vendor.wallet.balance,
-            });
-          } else {
-            // Order was pending - deduct from pending balance
-            vendor.wallet.pendingBalance = Math.max(
-              0,
-              (vendor.wallet.pendingBalance || 0) - vendorOrder.netAmount,
-            );
-
-            vendor.wallet.transactions.push({
-              type: "admin_pending_cancelled",
-              amount: -vendorOrder.netAmount, // Negative amount for consistency
-              description: `Admin Cancelled Pending Order #${vendorOrder._id.toString().slice(-8)}`,
-              orderId: vendorOrder._id,
-              status: "completed",
-              balanceAfter: vendor.wallet.balance, // Showing Realized Balance here might be confusing if it didn't change, but it is accurate state.
-            });
-          }
-
-          // Update metrics
-          vendor.metrics = vendor.metrics || {};
-          vendor.metrics.refundedOrders =
-            (vendor.metrics.refundedOrders || 0) + 1;
-
-          await vendor.save();
-        }
-
-        vendorOrder.status = "returned";
-        vendorOrder.returnStatus = "Completed";
-        vendorOrder.payoutStatus = "refunded";
-        await vendorOrder.save();
+        await reverseVendorOrderSettlement(vendorOrder._id, {
+          reason: "admin_force_refund",
+          source: "admin_refund",
+          newFulfillmentStatus: "returned",
+          newReturnStatus: "Completed",
+          recordPendingTransaction: true,
+        });
       }
     }
 

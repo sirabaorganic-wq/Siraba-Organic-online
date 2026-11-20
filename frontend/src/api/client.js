@@ -31,8 +31,14 @@ client.interceptors.request.use(
         config.headers.Authorization = `Bearer ${vendorToken}`;
       }
     } else {
-      // Use regular user token for other routes, falling back to vendorToken
+      // Use regular user token for other routes, falling back to userInfo and vendorToken
       let token = localStorage.getItem("token");
+      if (!token) {
+        try {
+          const uInfo = JSON.parse(localStorage.getItem("userInfo") || "{}");
+          token = uInfo.token;
+        } catch (e) {}
+      }
       if (!token) {
         token = localStorage.getItem("vendorToken");
       }

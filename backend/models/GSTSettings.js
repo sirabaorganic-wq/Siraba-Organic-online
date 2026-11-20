@@ -81,7 +81,10 @@ const gstSettingsSchema = new mongoose.Schema(
 gstSettingsSchema.statics.getInstance = async function () {
   let settings = await this.findOne();
   if (!settings) {
-    settings = await this.create({});
+    settings = await this.create({ default_gst_percentage: 18 });
+  } else if (settings.default_gst_percentage === 28 || !settings.default_gst_percentage) {
+    settings.default_gst_percentage = 18;
+    await settings.save();
   }
   return settings;
 };

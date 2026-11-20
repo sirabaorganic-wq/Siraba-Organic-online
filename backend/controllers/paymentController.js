@@ -182,8 +182,9 @@ const verifyPayment = async (req, res) => {
     order.status = 'Pending Vendor Approval';
     await order.save();
 
-    // 5. Update Vendor Orders & trigger post-payment jobs
+    // 5. Update Vendor Orders & trigger post-payment jobs (PF-10: activate pending earnings now that payment is captured)
     const VendorOrder = require('../models/VendorOrder');
+    const { activateVendorOrderAfterPaymentCapture } = require('../services/settlementService');
     
     // Only queue transfers if Razorpay Route feature is enabled.
     // For now, enqueueShipment (prepaid logic).
@@ -191,6 +192,11 @@ const verifyPayment = async (req, res) => {
     for (const vo of vendorOrders) {
         vo.status = 'pending';
         await vo.save();
+        try {
+          await activateVendorOrderAfterPaymentCapture(vo._id);
+        } catch (actErr) {
+          console.error("Failed to activate vendor pending balance after payment:", actErr.message);
+        }
         
         try {
            await enqueueShipment(vo._id, order._id, vo.vendor);

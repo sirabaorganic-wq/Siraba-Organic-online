@@ -19,6 +19,7 @@ import {
   Trash2,
   Eye,
   FileText,
+  Search,
   TicketPercent,
   ChevronDown,
   ChevronUp,
@@ -77,6 +78,63 @@ const AdminDashboard = () => {
   const [selectedSubadmin, setSelectedSubadmin] = useState(null);
   const [newResetPwd, setNewResetPwd] = useState("");
   const [pendingBlogs, setPendingBlogs] = useState([]);
+  const [adminBlogs, setAdminBlogs] = useState([]);
+  const [blogsLoading, setBlogsLoading] = useState(false);
+  const [blogsError, setBlogsError] = useState("");
+  const [blogFilter, setBlogFilter] = useState("all");
+  const [blogSearch, setBlogSearch] = useState("");
+
+  const fetchAdminBlogs = async () => {
+    setBlogsLoading(true);
+    setBlogsError("");
+    try {
+      const { data } = await client.get("/blogs/admin");
+      setAdminBlogs(data || []);
+      setPendingBlogs(data?.filter((b) => b.approvalStatus === "pending") || []);
+    } catch (err) {
+      console.error("Failed to fetch blogs in dashboard:", err);
+      setBlogsError(
+        err.response?.data?.message || err.message || "Failed to load blogs"
+      );
+    } finally {
+      setBlogsLoading(false);
+    }
+  };
+
+  const handleBlogApproval = async (blogId, approvalStatus) => {
+    try {
+      await client.put(`/blogs/id/${blogId}/approval`, { approvalStatus });
+      setPendingBlogs((prev) => prev.filter((b) => b._id !== blogId));
+      setAdminBlogs((prev) =>
+        prev.map((b) =>
+          b._id === blogId
+            ? {
+                ...b,
+                approvalStatus,
+                published: approvalStatus === "approved",
+              }
+            : b
+        )
+      );
+      alert(`Blog post ${approvalStatus} successfully!`);
+    } catch (err) {
+      console.error(err);
+      alert("Failed to update blog approval status");
+    }
+  };
+
+  const deleteAdminBlog = async (id) => {
+    if (window.confirm("Are you sure you want to delete this blog post?")) {
+      try {
+        await client.delete(`/blogs/id/${id}`);
+        setAdminBlogs((prev) => prev.filter((b) => b._id !== id));
+        setPendingBlogs((prev) => prev.filter((b) => b._id !== id));
+      } catch (err) {
+        console.error(err);
+        alert("Failed to delete blog post");
+      }
+    }
+  };
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
@@ -105,6 +163,7 @@ const AdminDashboard = () => {
   const [contactMessages, setContactMessages] = useState([]);
   const [coupons, setCoupons] = useState([]);
   const [retryingVendorOrders, setRetryingVendorOrders] = useState({});
+  const [overridingVendorOrders, setOverridingVendorOrders] = useState({});
 
   const handleRetryShipment = async (vendorOrderId) => {
     if (!vendorOrderId) return;
@@ -119,6 +178,41 @@ const AdminDashboard = () => {
       alert(`❌ Shipment Retry Failed:\n${msg}`);
     } finally {
       setRetryingVendorOrders((prev) => ({ ...prev, [vendorOrderId]: false }));
+    }
+  };
+
+  const handleAdminDeliveryOverride = async (vendorOrderId) => {
+    if (!vendorOrderId) return;
+    const reason = window.prompt(
+      "ADMINISTRATIVE DELIVERY OVERRIDE (Exceptional Use Only)\n\nNormal delivery confirmation comes from Shiprocket webhooks.\nEnter a mandatory reason (minimum 5 characters) for overriding this VendorOrder's delivery status:"
+    );
+    if (reason === null) return;
+    if (!reason || reason.trim().length < 5) {
+      alert("Override aborted: A mandatory reason of at least 5 characters is required.");
+      return;
+    }
+    const reference =
+      window.prompt(
+        "Optional: Enter supporting logistics / POD / ticket reference (or leave blank):"
+      ) || "";
+
+    setOverridingVendorOrders((prev) => ({ ...prev, [vendorOrderId]: true }));
+    try {
+      await client.post(`/admin/vendor-orders/${vendorOrderId}/delivery-override`, {
+        reason: reason.trim(),
+        reference: reference.trim(),
+      });
+      alert("Administrative delivery override recorded and vendor settlement processed.");
+      window.location.reload();
+    } catch (error) {
+      console.error("Delivery override error:", error);
+      const msg =
+        error.response?.data?.message ||
+        error.message ||
+        "Administrative delivery override failed";
+      alert(`Override Failed:\n${msg}`);
+    } finally {
+      setOverridingVendorOrders((prev) => ({ ...prev, [vendorOrderId]: false }));
     }
   };
 
@@ -137,6 +231,34 @@ const AdminDashboard = () => {
   const [newCommissionRate, setNewCommissionRate] = useState("");
   const [commissionSaving, setCommissionSaving] = useState(false);
   const [payouts, setPayouts] = useState([]);
+  const [payoutStatusFilter, setPayoutStatusFilter] = useState("all");
+  const [selectedPayoutDetail, setSelectedPayoutDetail] = useState(null);
+
+  // Vendor Settlement Reconciliation State (Strictly Read-Only Mode)
+  const [reconciliationVendors, setReconciliationVendors] = useState([]);
+  const [reconciliationVendorSearch, setReconciliationVendorSearch] = useState("");
+  const [reconciliationVendorsLoading, setReconciliationVendorsLoading] = useState(false);
+  const [selectedReconciliationVendorId, setSelectedReconciliationVendorId] = useState("");
+  const [reconciliationReport, setReconciliationReport] = useState(null);
+  const [reconciliationLoading, setReconciliationLoading] = useState(false);
+  const [reconciliationError, setReconciliationError] = useState("");
+  const [reconciliationFilters, setReconciliationFilters] = useState({
+    startDate: "",
+    endDate: "",
+    orderIdSearch: "",
+    settlementStatus: "all",
+    fulfillmentStatus: "delivered",
+    paymentMethod: "all",
+    classification: "ALL",
+    onlyMissingEarnings: false,
+    sortBy: "deliveredAt",
+    sortDir: "desc",
+    page: 1,
+    limit: 25,
+  });
+  const [investigationModalOrder, setInvestigationModalOrder] = useState(null);
+  const [investigationModalLoading, setInvestigationModalLoading] = useState(false);
+  const [exportingReconciliationCsv, setExportingReconciliationCsv] = useState(false);
   const [activeVendorModalTab, setActiveVendorModalTab] = useState("details");
   const [adminVendorProducts, setAdminVendorProducts] = useState([]);
   const [vendorAnalytics, setVendorAnalytics] = useState(null);
@@ -206,19 +328,28 @@ const AdminDashboard = () => {
     transactionId,
     status,
     note = "",
+    extra = {},
   ) => {
     try {
       await client.put(`/admin/payouts/${vendorId}/${transactionId}`, {
         status,
         note,
+        reason: extra.reason || note,
+        payoutReference: extra.payoutReference || "",
+        paymentMethod: extra.paymentMethod || "",
+        disbursementProof: extra.disbursementProof || "",
       });
       // Refresh payouts
       const { data } = await client.get("/admin/payouts");
       setPayouts(data);
-      alert(`Payout ${status} successfully`);
+      alert(`Payout transitioned to '${status}' successfully.`);
     } catch (error) {
       console.error("Failed to update payout", error);
-      alert("Failed to update payout status");
+      const errMsg =
+        error.response?.data?.message ||
+        error.message ||
+        "Failed to update payout status";
+      alert(`Payout transition blocked: ${errMsg}`);
     }
   };
 
@@ -367,20 +498,30 @@ const AdminDashboard = () => {
         }
       } else if (activeTab === "approvals") {
         try {
-          const [approvalsRes, productsRes, blogsRes] = await Promise.all([
+          const results = await Promise.allSettled([
             client.get("/admin/approvals"),
             client.get("/admin/vendor-products?status=pending"),
             client.get("/blogs/admin"),
           ]);
-          setPendingApprovals(approvalsRes.data);
-          setPendingProducts(productsRes.data.products || []);
-          setPendingProductsCounts(
-            productsRes.data.counts || { pending: 0, approved: 0, rejected: 0 },
-          );
-          setPendingBlogs(blogsRes.data.filter(b => b.approvalStatus === 'pending') || []);
+          if (results[0].status === "fulfilled") {
+            setPendingApprovals(results[0].value.data || []);
+          }
+          if (results[1].status === "fulfilled") {
+            setPendingProducts(results[1].value.data?.products || []);
+            setPendingProductsCounts(
+              results[1].value.data?.counts || { pending: 0, approved: 0, rejected: 0 }
+            );
+          }
+          if (results[2].status === "fulfilled") {
+            const blogsData = results[2].value.data || [];
+            setPendingBlogs(blogsData.filter((b) => b.approvalStatus === "pending") || []);
+            setAdminBlogs(blogsData);
+          }
         } catch (error) {
           console.error("Failed to fetch approvals", error);
         }
+      } else if (activeTab === "blogs") {
+        fetchAdminBlogs();
       } else if (activeTab === "subadmins") {
         try {
           const { data } = await client.get("/admin/subadmins");
@@ -418,10 +559,165 @@ const AdminDashboard = () => {
         } catch (error) {
           console.error("Failed to fetch refund logs", error);
         }
+      } else if (activeTab === "reconciliation") {
+        setReconciliationVendorsLoading(true);
+        try {
+          const params = new URLSearchParams();
+          if (reconciliationVendorSearch) {
+            params.append("search", reconciliationVendorSearch);
+          }
+          params.append("limit", "100");
+          const { data } = await client.get(
+            `/admin/settlement-reconciliation/vendors?${params.toString()}`,
+          );
+          const vendorList = data.vendors || [];
+          setReconciliationVendors(vendorList);
+          if (!selectedReconciliationVendorId && vendorList.length > 0) {
+            setSelectedReconciliationVendorId(vendorList[0]._id);
+          }
+        } catch (error) {
+          console.error("Failed to fetch reconciliation vendors", error);
+        } finally {
+          setReconciliationVendorsLoading(false);
+        }
       }
     };
     fetchInquiries();
-  }, [activeTab, vendorFilter, vendorSearch, returnsFilter]);
+  }, [
+    activeTab,
+    vendorFilter,
+    vendorSearch,
+    returnsFilter,
+    reconciliationVendorSearch,
+  ]);
+
+  const fetchVendorReconciliationReport = async (
+    vendorId = selectedReconciliationVendorId,
+    filters = reconciliationFilters,
+  ) => {
+    if (!vendorId) return;
+    setReconciliationLoading(true);
+    setReconciliationError("");
+    try {
+      const params = new URLSearchParams();
+      if (filters.startDate) params.append("startDate", filters.startDate);
+      if (filters.endDate) params.append("endDate", filters.endDate);
+      if (filters.orderIdSearch) params.append("orderIdSearch", filters.orderIdSearch);
+      if (filters.settlementStatus) params.append("settlementStatus", filters.settlementStatus);
+      if (filters.fulfillmentStatus) params.append("fulfillmentStatus", filters.fulfillmentStatus);
+      if (filters.paymentMethod) params.append("paymentMethod", filters.paymentMethod);
+      if (filters.classification) params.append("classification", filters.classification);
+      if (filters.onlyMissingEarnings) params.append("onlyMissingEarnings", "true");
+      if (filters.sortBy) params.append("sortBy", filters.sortBy);
+      if (filters.sortDir) params.append("sortDir", filters.sortDir);
+      params.append("page", String(filters.page || 1));
+      params.append("limit", String(filters.limit || 25));
+
+      const { data } = await client.get(
+        `/admin/settlement-reconciliation/vendors/${vendorId}?${params.toString()}`,
+      );
+      setReconciliationReport(data);
+    } catch (error) {
+      console.error("Failed to load vendor settlement reconciliation report", error);
+      setReconciliationError(
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to load vendor settlement reconciliation report",
+      );
+    } finally {
+      setReconciliationLoading(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (activeTab === "reconciliation" && selectedReconciliationVendorId) {
+      fetchVendorReconciliationReport(
+        selectedReconciliationVendorId,
+        reconciliationFilters,
+      );
+    }
+  }, [activeTab, selectedReconciliationVendorId, reconciliationFilters]);
+
+  const handleOpenInvestigationModal = async (orderRow) => {
+    if (!orderRow?.vendorOrderId) return;
+    setInvestigationModalOrder(orderRow);
+    setInvestigationModalLoading(true);
+    try {
+      const { data } = await client.get(
+        `/admin/settlement-reconciliation/vendor-orders/${orderRow.vendorOrderId}`,
+      );
+      if (data?.order) {
+        setInvestigationModalOrder({
+          ...data.order,
+          vendorSummary: data.vendor,
+          walletSnapshot: data.walletSnapshot,
+        });
+      }
+    } catch (error) {
+      console.error("Failed to fetch forensic order detail", error);
+    } finally {
+      setInvestigationModalLoading(false);
+    }
+  };
+
+  const handleExportReconciliationCsv = async () => {
+    if (!selectedReconciliationVendorId) return;
+    setExportingReconciliationCsv(true);
+    try {
+      const params = new URLSearchParams();
+      if (reconciliationFilters.startDate)
+        params.append("startDate", reconciliationFilters.startDate);
+      if (reconciliationFilters.endDate)
+        params.append("endDate", reconciliationFilters.endDate);
+      if (reconciliationFilters.orderIdSearch)
+        params.append("orderIdSearch", reconciliationFilters.orderIdSearch);
+      if (reconciliationFilters.settlementStatus)
+        params.append("settlementStatus", reconciliationFilters.settlementStatus);
+      if (reconciliationFilters.fulfillmentStatus)
+        params.append("fulfillmentStatus", reconciliationFilters.fulfillmentStatus);
+      if (reconciliationFilters.paymentMethod)
+        params.append("paymentMethod", reconciliationFilters.paymentMethod);
+      if (reconciliationFilters.classification)
+        params.append("classification", reconciliationFilters.classification);
+      if (reconciliationFilters.onlyMissingEarnings)
+        params.append("onlyMissingEarnings", "true");
+      if (reconciliationFilters.sortBy)
+        params.append("sortBy", reconciliationFilters.sortBy);
+      if (reconciliationFilters.sortDir)
+        params.append("sortDir", reconciliationFilters.sortDir);
+
+      const response = await client.get(
+        `/admin/settlement-reconciliation/vendors/${selectedReconciliationVendorId}/export?${params.toString()}`,
+        { responseType: "blob" },
+      );
+      const blob = new Blob([response.data], { type: "text/csv;charset=utf-8;" });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      const safeName = (
+        reconciliationReport?.vendor?.businessName ||
+        selectedReconciliationVendorId
+      )
+        .replace(/[^a-zA-Z0-9_-]/g, "_")
+        .slice(0, 40);
+      link.setAttribute(
+        "download",
+        `siraba_settlement_reconciliation_${safeName}_${new Date().toISOString().slice(0, 10)}.csv`,
+      );
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error("Failed to export reconciliation CSV", error);
+      alert(
+        error.response?.data?.message ||
+          "Failed to export settlement reconciliation CSV.",
+      );
+    } finally {
+      setExportingReconciliationCsv(false);
+    }
+  };
 
   // Initial Product State
   const initialProductState = {
@@ -995,7 +1291,11 @@ const AdminDashboard = () => {
                               <option value="Approved">Confirmed</option>
                               <option value="Packed">Packed</option>
                               <option value="Shipped">Shipped (Shiprocket Webhook Sync)</option>
-                              <option value="Delivered">Delivered (Shiprocket Webhook Sync)</option>
+                              {order.status === "Delivered" && (
+                                <option value="Delivered" disabled>
+                                  Delivered (Shiprocket Webhook Verified)
+                                </option>
+                              )}
                               <option value="Cancelled">Cancelled</option>
                             </select>
                             <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-text-secondary">
@@ -1116,6 +1416,9 @@ const AdminDashboard = () => {
                                             <div><span className="font-medium text-text-primary">Shipment ID:</span> {vo.shipmentId || 'N/A'}</div>
                                             <div><span className="font-medium text-text-primary">AWB Code:</span> {vo.awbCode ? <span className="font-bold text-green-700 font-mono">{vo.awbCode}</span> : <span className="text-amber-600">Pending</span>}</div>
                                             <div><span className="font-medium text-text-primary">Courier:</span> {vo.courierName || 'Pending'}</div>
+                                            <div><span className="font-medium text-text-primary">Fulfillment:</span> <span className="uppercase font-semibold">{vo.fulfillmentStatus || vo.status || 'pending'}</span></div>
+                                            <div><span className="font-medium text-text-primary">Settlement:</span> <span className="uppercase font-semibold">{vo.settlementStatus || (vo.payoutStatus === 'completed' ? 'settled' : 'pending')}</span></div>
+                                            <div><span className="font-medium text-text-primary">Payout:</span> <span className="uppercase font-semibold">{vo.payoutStatus || 'pending'}</span></div>
                                           </div>
 
                                           {/* Logistics Economics & Settlement Reconciliation */}
@@ -1134,16 +1437,33 @@ const AdminDashboard = () => {
                                           )}
                                         </div>
 
-                                        {isRetryable && (
-                                          <button
-                                            disabled={isProcessing}
-                                            onClick={() => handleRetryShipment(vo._id)}
-                                            className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold uppercase tracking-wider px-4 py-2 rounded-sm flex items-center gap-2 shadow-sm transition-all whitespace-nowrap"
-                                          >
-                                            <RotateCcw size={14} className={isProcessing ? "animate-spin" : ""} />
-                                            {isProcessing ? "Retrying shipment..." : "Retry Shipment"}
-                                          </button>
-                                        )}
+                                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                          {isRetryable && (
+                                            <button
+                                              disabled={isProcessing}
+                                              onClick={() => handleRetryShipment(vo._id)}
+                                              className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold uppercase tracking-wider px-4 py-2 rounded-sm flex items-center gap-2 shadow-sm transition-all whitespace-nowrap"
+                                            >
+                                              <RotateCcw size={14} className={isProcessing ? "animate-spin" : ""} />
+                                              {isProcessing ? "Retrying shipment..." : "Retry Shipment"}
+                                            </button>
+                                          )}
+
+                                          {vo.status !== "delivered" &&
+                                            !["cancelled", "returned", "rto"].includes(vo.status) && (
+                                              <button
+                                                disabled={overridingVendorOrders[vo._id]}
+                                                onClick={() => handleAdminDeliveryOverride(vo._id)}
+                                                className="bg-slate-700 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold uppercase tracking-wider px-3 py-2 rounded-sm flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap"
+                                                title="Exceptional Administrative Delivery Override (Requires Mandatory Reason)"
+                                              >
+                                                <CheckCircle size={13} />
+                                                {overridingVendorOrders[vo._id]
+                                                  ? "Overriding..."
+                                                  : "Delivery Override"}
+                                              </button>
+                                            )}
+                                        </div>
                                       </div>
                                     );
                                   })}
@@ -1555,6 +1875,272 @@ const AdminDashboard = () => {
       </div>
     </div>
   );
+
+  const renderBlogs = () => {
+    const pendingCount = adminBlogs.filter((b) => b.approvalStatus === "pending").length;
+    const filteredBlogs = adminBlogs.filter((blog) => {
+      const matchesSearch =
+        !blogSearch ||
+        blog.title?.toLowerCase().includes(blogSearch.toLowerCase()) ||
+        blog.slug?.toLowerCase().includes(blogSearch.toLowerCase()) ||
+        blog.author?.name?.toLowerCase().includes(blogSearch.toLowerCase()) ||
+        blog.category?.toLowerCase().includes(blogSearch.toLowerCase());
+
+      if (!matchesSearch) return false;
+
+      if (blogFilter === "pending") return blog.approvalStatus === "pending";
+      if (blogFilter === "approved") return blog.approvalStatus === "approved";
+      if (blogFilter === "rejected") return blog.approvalStatus === "rejected";
+      if (blogFilter === "published") return blog.published === true;
+      if (blogFilter === "draft") return blog.published === false;
+
+      return true;
+    });
+
+    return (
+      <div className="space-y-6 animate-fade-in">
+        {/* Top Header */}
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-surface p-6 rounded-sm border border-secondary/10">
+          <div>
+            <h2 className="text-2xl font-bold text-primary font-heading">
+              Manage Blog Posts
+            </h2>
+            <p className="text-xs text-text-secondary mt-1">
+              Review, approve, and manage knowledge articles across Siraba Organic
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={fetchAdminBlogs}
+              className="bg-white border border-secondary/20 text-text-secondary px-3 py-2 rounded-sm flex items-center gap-2 hover:bg-secondary/5 transition text-xs font-semibold"
+              title="Refresh"
+            >
+              <RefreshCw size={14} className={blogsLoading ? "animate-spin" : ""} /> Refresh
+            </button>
+            <button
+              onClick={() => navigate("/admin/blogs/new")}
+              className="bg-primary hover:bg-accent hover:text-primary text-surface px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-sm flex items-center gap-2 shadow-sm transition-all"
+            >
+              <Plus size={16} /> Create New Post
+            </button>
+          </div>
+        </div>
+
+        {/* Pending Banner if pending exists */}
+        {pendingCount > 0 && (
+          <div className="bg-amber-50 border border-amber-200 p-4 rounded-sm flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <AlertCircle size={20} className="text-amber-600 shrink-0" />
+              <div>
+                <p className="text-sm font-bold text-amber-900">
+                  {pendingCount} Blog Post{pendingCount > 1 ? "s" : ""} Awaiting Admin Approval
+                </p>
+                <p className="text-xs text-amber-700">
+                  New submissions from blog creators must be reviewed and approved before becoming visible to customers.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setBlogFilter("pending")}
+              className="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded-sm text-xs font-bold whitespace-nowrap"
+            >
+              View Pending
+            </button>
+          </div>
+        )}
+
+        {/* Error Alert */}
+        {blogsError && (
+          <div className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-sm flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <AlertCircle size={18} className="text-red-500 shrink-0" />
+              <span className="text-sm">{blogsError}</span>
+            </div>
+            <button
+              onClick={fetchAdminBlogs}
+              className="bg-red-600 text-white px-3 py-1 rounded-sm text-xs font-bold hover:bg-red-700"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Search & Filter Toolbar */}
+        <div className="bg-surface p-4 rounded-sm border border-secondary/10 flex flex-col md:flex-row gap-4 items-center justify-between">
+          <div className="relative w-full md:w-80">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input
+              type="text"
+              placeholder="Search by title, author, slug..."
+              value={blogSearch}
+              onChange={(e) => setBlogSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 text-sm bg-background border border-secondary/20 rounded-sm focus:outline-none focus:border-accent"
+            />
+          </div>
+          <div className="flex gap-2 w-full md:w-auto overflow-x-auto pb-1 md:pb-0">
+            {[
+              { id: "all", label: `All (${adminBlogs.length})` },
+              { id: "pending", label: `Pending (${pendingCount})` },
+              { id: "approved", label: "Approved" },
+              { id: "rejected", label: "Rejected" },
+              { id: "published", label: "Published" },
+              { id: "draft", label: "Draft" },
+            ].map((f) => (
+              <button
+                key={f.id}
+                onClick={() => setBlogFilter(f.id)}
+                className={`px-3 py-1.5 rounded-sm text-xs font-semibold whitespace-nowrap transition-colors ${
+                  blogFilter === f.id
+                    ? "bg-primary text-white"
+                    : "bg-secondary/10 text-text-secondary hover:bg-secondary/20"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Blogs Table */}
+        <div className="bg-surface rounded-sm shadow-sm border border-secondary/10 overflow-hidden">
+          {blogsLoading ? (
+            <div className="p-12 text-center text-text-secondary">
+              <RefreshCw size={24} className="animate-spin mx-auto mb-2 text-primary" />
+              Loading blog posts...
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-secondary/5 text-text-secondary font-medium uppercase tracking-wider text-xs border-b border-secondary/10">
+                  <tr>
+                    <th className="px-6 py-4">Post Details</th>
+                    <th className="px-6 py-4">Author & Category</th>
+                    <th className="px-6 py-4">Approval Status</th>
+                    <th className="px-6 py-4">Visibility</th>
+                    <th className="px-6 py-4">Date</th>
+                    <th className="px-6 py-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-secondary/10">
+                  {filteredBlogs.map((blog) => (
+                    <tr key={blog._id} className="hover:bg-secondary/5 transition-colors">
+                      <td className="px-6 py-4">
+                        <div className="font-bold text-primary max-w-sm line-clamp-2">
+                          {blog.title}
+                        </div>
+                        <div className="text-xs text-text-secondary truncate max-w-xs mt-0.5">
+                          {blog.slug}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 text-xs text-text-secondary">
+                        <div className="font-semibold text-primary">
+                          {blog.author?.name || "Siraba Author"}
+                        </div>
+                        <span className="inline-block mt-1 px-2 py-0.5 text-[11px] rounded bg-secondary/10 text-text-secondary font-medium">
+                          {blog.category || "General"}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 text-xs font-bold rounded-full ${
+                            blog.approvalStatus === "approved"
+                              ? "bg-green-100 text-green-800 border border-green-200"
+                              : blog.approvalStatus === "pending"
+                              ? "bg-amber-100 text-amber-800 border border-amber-300 animate-pulse"
+                              : "bg-red-100 text-red-800 border border-red-200"
+                          }`}
+                        >
+                          {blog.approvalStatus === "approved" && "Approved"}
+                          {blog.approvalStatus === "pending" && "Pending Review"}
+                          {blog.approvalStatus === "rejected" && "Rejected"}
+                          {!blog.approvalStatus && "Approved"}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 text-xs font-medium rounded-full ${
+                            blog.published
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : "bg-gray-100 text-gray-600 border border-gray-200"
+                          }`}
+                        >
+                          {blog.published ? "Live / Published" : "Draft / Unpublished"}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 text-xs text-text-secondary whitespace-nowrap">
+                        {new Date(blog.createdAt).toLocaleDateString(undefined, {
+                          year: "numeric",
+                          month: "short",
+                          day: "numeric",
+                        })}
+                      </td>
+                      <td className="px-6 py-4 text-right space-x-2 whitespace-nowrap">
+                        {blog.approvalStatus === "pending" && (
+                          <>
+                            <button
+                              onClick={() => handleBlogApproval(blog._id, "approved")}
+                              className="p-1.5 text-emerald-600 hover:text-white hover:bg-emerald-600 border border-emerald-300 rounded transition inline-block"
+                              title="Approve & Publish"
+                            >
+                              <Check size={16} />
+                            </button>
+                            <button
+                              onClick={() => handleBlogApproval(blog._id, "rejected")}
+                              className="p-1.5 text-red-600 hover:text-white hover:bg-red-600 border border-red-300 rounded transition inline-block"
+                              title="Reject"
+                            >
+                              <X size={16} />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          onClick={() => navigate(`/admin/blogs/edit/${blog._id}`)}
+                          className="p-1.5 text-blue-600 hover:text-blue-900 border border-blue-200 rounded hover:bg-blue-50 transition inline-block"
+                          title="Edit"
+                        >
+                          <Edit2 size={16} />
+                        </button>
+                        <button
+                          onClick={() => deleteAdminBlog(blog._id)}
+                          className="p-1.5 text-red-600 hover:text-red-900 border border-red-200 rounded hover:bg-red-50 transition inline-block"
+                          title="Delete"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                        <a
+                          href={`/blog/${blog.slug}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-1.5 text-text-secondary hover:text-primary border border-secondary/20 rounded hover:bg-secondary/5 transition inline-block"
+                          title="View Live"
+                        >
+                          <Eye size={16} />
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredBlogs.length === 0 && (
+                    <tr>
+                      <td colSpan="6" className="px-6 py-12 text-center text-text-secondary">
+                        <p className="font-medium text-base text-primary">
+                          No blog posts found
+                        </p>
+                        <p className="text-xs text-text-secondary mt-1">
+                          {blogSearch || blogFilter !== "all"
+                            ? "Try clearing the search or status filter"
+                            : "Create your first post using the button above"}
+                        </p>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const renderContent = () => (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -4562,43 +5148,15 @@ const AdminDashboard = () => {
                   </div>
                   <div className="flex gap-2">
                     <button
-                      onClick={async () => {
-                        try {
-                          await client.put(`/blogs/id/${blog._id}/approval`, { approvalStatus: 'approved' });
-                          alert('Blog approved and published successfully!');
-                          // Refresh approvals tab data
-                          const [approvalsRes, blogsRes] = await Promise.all([
-                            client.get("/admin/approvals"),
-                            client.get("/blogs/admin"),
-                          ]);
-                          setPendingApprovals(approvalsRes.data);
-                          setPendingBlogs(blogsRes.data.filter(b => b.approvalStatus === 'pending') || []);
-                        } catch (err) {
-                          console.error(err);
-                          alert('Failed to approve blog post');
-                        }
-                      }}
+                      onClick={() => handleBlogApproval(blog._id, 'approved')}
                       className="px-4 py-2 bg-green-600 text-white rounded-sm hover:bg-green-700 flex items-center gap-2 font-bold text-xs uppercase"
                     >
                       <Check size={14} /> Approve & Publish
                     </button>
                     <button
-                      onClick={async () => {
+                      onClick={() => {
                         if (window.confirm('Are you sure you want to reject this blog post?')) {
-                          try {
-                            await client.put(`/blogs/id/${blog._id}/approval`, { approvalStatus: 'rejected' });
-                            alert('Blog post rejected.');
-                            // Refresh
-                            const [approvalsRes, blogsRes] = await Promise.all([
-                              client.get("/admin/approvals"),
-                              client.get("/blogs/admin"),
-                            ]);
-                            setPendingApprovals(approvalsRes.data);
-                            setPendingBlogs(blogsRes.data.filter(b => b.approvalStatus === 'pending') || []);
-                          } catch (err) {
-                            console.error(err);
-                            alert('Failed to reject blog post');
-                          }
+                          handleBlogApproval(blog._id, 'rejected');
                         }
                       }}
                       className="px-4 py-2 border border-red-300 text-red-600 rounded-sm hover:bg-red-50 flex items-center gap-2 font-bold text-xs uppercase"
@@ -4792,21 +5350,170 @@ const AdminDashboard = () => {
   };
 
   const renderPayouts = () => {
+    const statusTabs = [
+      { id: "all", label: "All Requests" },
+      { id: "requested", label: "Requested" },
+      { id: "under_review", label: "Under Review" },
+      { id: "approved", label: "Approved" },
+      { id: "processing", label: "Processing" },
+      { id: "completed", label: "Completed" },
+      { id: "rejected", label: "Rejected" },
+      { id: "failed", label: "Failed" },
+      { id: "frozen", label: "Frozen" },
+    ];
+
+    const getPayoutBadge = (status) => {
+      const normalized = status === "pending" ? "requested" : status;
+      const styles = {
+        requested: "bg-amber-100 text-amber-800 border border-amber-300",
+        under_review: "bg-blue-100 text-blue-800 border border-blue-300",
+        approved: "bg-indigo-100 text-indigo-800 border border-indigo-300",
+        processing: "bg-purple-100 text-purple-800 border border-purple-300",
+        completed: "bg-green-100 text-green-800 border border-green-300",
+        rejected: "bg-red-100 text-red-800 border border-red-300",
+        failed: "bg-rose-100 text-rose-800 border border-rose-300",
+        frozen: "bg-orange-100 text-orange-900 border border-orange-400",
+      };
+      return (
+        <span
+          className={`px-2.5 py-1 rounded-sm text-xs font-bold uppercase tracking-wider ${
+            styles[normalized] || "bg-gray-100 text-gray-700"
+          }`}
+        >
+          {normalized?.replace("_", " ")}
+        </span>
+      );
+    };
+
+    const filteredPayouts = payouts.filter((p) => {
+      const norm = p.status === "pending" ? "requested" : p.status;
+      if (payoutStatusFilter === "all") return true;
+      return norm === payoutStatusFilter;
+    });
+
+    const totalRequestedOrReview = payouts
+      .filter((p) => ["requested", "pending", "under_review"].includes(p.status))
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const totalApprovedOrProcessing = payouts
+      .filter((p) => ["approved", "processing"].includes(p.status))
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const totalCompletedPayouts = payouts
+      .filter((p) => p.status === "completed")
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
     return (
       <div className="space-y-6 animate-fade-in">
-        <div className="flex justify-between items-center">
-          <h2 className="text-2xl font-bold text-primary font-heading">
-            Payout Requests
-          </h2>
-          <button
-            onClick={() => {
-              // Refresh payouts
-              client.get("/admin/payouts").then(({ data }) => setPayouts(data));
-            }}
-            className="flex items-center gap-2 px-4 py-2 bg-secondary/10 hover:bg-secondary/20 rounded-sm text-text-primary transition-colors"
-          >
-            <RefreshCw size={16} /> Refresh
-          </button>
+        <div className="flex flex-col md:flex-row justify-between md:items-center gap-4">
+          <div>
+            <h2 className="text-2xl font-bold text-primary font-heading">
+              Admin Payout &amp; Disbursement Management
+            </h2>
+            <p className="text-xs text-text-secondary mt-1">
+              Strict Admin-Controlled Lifecycle: Requested &rarr; Under Review &rarr; Approved &rarr; Processing &rarr; Completed (Requires Bank UTR)
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setActiveTab("reconciliation")}
+              className="flex items-center gap-2 px-3 py-2 bg-primary hover:bg-accent text-white hover:text-primary rounded-sm text-xs font-bold uppercase tracking-wider transition-colors shadow-sm"
+            >
+              <ShieldCheck size={16} /> Vendor Settlement Reconciliation
+            </button>
+            <button
+              onClick={async () => {
+                try {
+                  const { data } = await client.post(
+                    "/admin/settlements/release-matured-holds",
+                  );
+                  alert(
+                    `Matured Hold Release Complete: ${data.releasedCount || 0} order(s) released to vendor wallets.`,
+                  );
+                  const res = await client.get("/admin/payouts");
+                  setPayouts(res.data);
+                } catch (e) {
+                  alert(
+                    e.response?.data?.message ||
+                      "Failed to release matured settlement holds",
+                  );
+                }
+              }}
+              className="flex items-center gap-2 px-3 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-sm text-amber-900 text-xs font-bold transition-colors"
+            >
+              Release Matured Holds
+            </button>
+            <button
+              onClick={() => {
+                client.get("/admin/payouts").then(({ data }) => setPayouts(data));
+              }}
+              className="flex items-center gap-2 px-4 py-2 bg-secondary/10 hover:bg-secondary/20 rounded-sm text-text-primary text-sm transition-colors"
+            >
+              <RefreshCw size={16} /> Refresh
+            </button>
+          </div>
+        </div>
+
+        {/* Summary KPI Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-surface p-4 rounded-sm border border-amber-200 shadow-sm">
+            <div className="text-xs uppercase font-bold text-amber-800">
+              Awaiting Review / Approval
+            </div>
+            <div className="text-2xl font-bold text-primary mt-1">
+              {formatPrice(totalRequestedOrReview)}
+            </div>
+            <div className="text-xs text-text-secondary mt-1">
+              Reserved in vendor wallets pending verification
+            </div>
+          </div>
+          <div className="bg-surface p-4 rounded-sm border border-indigo-200 shadow-sm">
+            <div className="text-xs uppercase font-bold text-indigo-800">
+              Approved &amp; In Bank Processing
+            </div>
+            <div className="text-2xl font-bold text-primary mt-1">
+              {formatPrice(totalApprovedOrProcessing)}
+            </div>
+            <div className="text-xs text-text-secondary mt-1">
+              Ready for manual bank transfer &amp; UTR recording
+            </div>
+          </div>
+          <div className="bg-surface p-4 rounded-sm border border-green-200 shadow-sm">
+            <div className="text-xs uppercase font-bold text-green-800">
+              Completed Disbursements
+            </div>
+            <div className="text-2xl font-bold text-primary mt-1">
+              {formatPrice(totalCompletedPayouts)}
+            </div>
+            <div className="text-xs text-text-secondary mt-1">
+              Verified with Bank UTR / Reference
+            </div>
+          </div>
+        </div>
+
+        {/* Status Filter Tabs */}
+        <div className="flex flex-wrap gap-2 border-b border-secondary/10 pb-3">
+          {statusTabs.map((tab) => {
+            const count =
+              tab.id === "all"
+                ? payouts.length
+                : payouts.filter(
+                    (p) =>
+                      (p.status === "pending" ? "requested" : p.status) ===
+                      tab.id,
+                  ).length;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setPayoutStatusFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-sm text-xs font-bold uppercase transition-colors ${
+                  payoutStatusFilter === tab.id
+                    ? "bg-primary text-white"
+                    : "bg-secondary/10 text-text-secondary hover:bg-secondary/20"
+                }`}
+              >
+                {tab.label} ({count})
+              </button>
+            );
+          })}
         </div>
 
         <div className="bg-surface rounded-sm shadow-sm border border-secondary/10 overflow-hidden">
@@ -4814,108 +5521,1830 @@ const AdminDashboard = () => {
             <table className="w-full">
               <thead className="bg-secondary/5 border-b border-secondary/10">
                 <tr>
-                  <th className="px-6 py-4 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
+                  <th className="px-4 py-3 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
+                    Payout ID &amp; Date
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
                     Vendor
                   </th>
-                  <th className="px-6 py-4 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
-                    Amount
+                  <th className="px-4 py-3 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
+                    Amount &amp; Wallet Snapshot
                   </th>
-                  <th className="px-6 py-4 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
-                    Date
+                  <th className="px-4 py-3 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
+                    Bank Details (Masked)
                   </th>
-                  <th className="px-6 py-4 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
-                    Bank Details
+                  <th className="px-4 py-3 text-left text-xs font-bold text-text-secondary uppercase tracking-wider">
+                    Status &amp; Reference
                   </th>
-                  <th className="px-6 py-4 text-right text-xs font-bold text-text-secondary uppercase tracking-wider">
-                    Actions
+                  <th className="px-4 py-3 text-right text-xs font-bold text-text-secondary uppercase tracking-wider">
+                    Admin Actions
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-secondary/10">
-                {payouts.length === 0 ? (
+                {filteredPayouts.length === 0 ? (
                   <tr>
                     <td
-                      colSpan="5"
+                      colSpan="6"
                       className="px-6 py-8 text-center text-text-secondary"
                     >
-                      No pending payout requests.
+                      No payout requests matching filter &ldquo;{payoutStatusFilter}&rdquo;.
                     </td>
                   </tr>
                 ) : (
-                  payouts.map((payout) => (
-                    <tr
-                      key={payout._id}
-                      className="hover:bg-secondary/5 transition-colors"
-                    >
-                      <td className="px-6 py-4">
-                        <div className="font-medium text-primary">
-                          {payout.businessName}
-                        </div>
-                        <div className="text-xs text-text-secondary">
-                          {payout.email}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 font-bold text-primary">
-                        {formatPrice(payout.amount)}
-                      </td>
-                      <td className="px-6 py-4 text-sm text-text-secondary">
-                        {new Date(payout.date).toLocaleDateString()}
-                      </td>
-                      <td className="px-6 py-4 text-sm">
-                        <div className="text-xs text-text-secondary">
+                  filteredPayouts.map((payout) => {
+                    const normStatus =
+                      payout.status === "pending" ? "requested" : payout.status;
+                    const maskedAcc =
+                      payout.bankDetails?.accountNumberMasked ||
+                      (payout.bankDetails?.accountNumber
+                        ? `****${String(payout.bankDetails.accountNumber).slice(-4)}`
+                        : "N/A");
+
+                    return (
+                      <tr
+                        key={payout._id}
+                        className="hover:bg-secondary/5 transition-colors"
+                      >
+                        <td className="px-4 py-4 text-xs">
+                          <div className="font-mono font-bold text-primary">
+                            #{String(payout._id).slice(-8).toUpperCase()}
+                          </div>
+                          <div className="text-text-secondary mt-0.5">
+                            {new Date(payout.date).toLocaleString()}
+                          </div>
+                          <button
+                            onClick={() => setSelectedPayoutDetail(payout)}
+                            className="text-accent underline mt-1 text-[11px] font-semibold"
+                          >
+                            Inspect Audit &amp; Bank
+                          </button>
+                        </td>
+                        <td className="px-4 py-4">
+                          <div className="font-medium text-primary">
+                            {payout.businessName}
+                          </div>
+                          <div className="text-xs text-text-secondary">
+                            {payout.email}
+                          </div>
+                          <div className="text-[11px] text-text-secondary font-mono">
+                            ID: {String(payout.vendorId).slice(-8)}
+                          </div>
+                          {payout.payoutsFrozen && (
+                            <span className="inline-block mt-1 px-2 py-0.5 bg-red-100 text-red-800 text-[10px] font-bold rounded-sm">
+                              WALLET FROZEN (Debt: {formatPrice(payout.reconciliationDebt || 0)})
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-4">
+                          <div className="font-bold text-primary text-base">
+                            {formatPrice(payout.amount)}
+                          </div>
+                          <div className="text-[11px] text-text-secondary mt-0.5">
+                            Avail at Request:{" "}
+                            {payout.availableBalanceAtRequest != null
+                              ? formatPrice(payout.availableBalanceAtRequest)
+                              : "N/A"}
+                          </div>
+                          <div className="text-[11px] text-text-secondary">
+                            Curr Avail: {formatPrice(payout.currentAvailableBalance || 0)} | Reserved:{" "}
+                            {formatPrice(payout.currentReservedBalance || 0)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-4 text-xs text-text-secondary">
                           <p>
                             <span className="font-bold">Bank:</span>{" "}
-                            {payout.bankDetails?.bankName}
+                            {payout.bankDetails?.bankName || "N/A"}
                           </p>
                           <p>
-                            <span className="font-bold">Acc:</span>{" "}
-                            {payout.bankDetails?.accountNumber}
+                            <span className="font-bold">Holder:</span>{" "}
+                            {payout.bankDetails?.accountHolderName || "N/A"}
+                          </p>
+                          <p>
+                            <span className="font-bold">Acc:</span> {maskedAcc}
                           </p>
                           <p>
                             <span className="font-bold">IFSC:</span>{" "}
-                            {payout.bankDetails?.ifscCode}
+                            {payout.bankDetails?.ifscCode || "N/A"}
                           </p>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-right space-x-2">
-                        <button
-                          onClick={() => {
-                            if (window.confirm("Approve this payout?")) {
-                              handlePayoutAction(
-                                payout.vendorId,
-                                payout._id,
-                                "completed",
-                              );
-                            }
-                          }}
-                          className="px-3 py-1 bg-green-100 text-green-700 rounded-sm text-xs font-bold uppercase hover:bg-green-200 transition-colors"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          onClick={() => {
-                            const note = prompt("Reason for rejection:");
-                            if (note) {
-                              handlePayoutAction(
-                                payout.vendorId,
-                                payout._id,
-                                "rejected",
-                                note,
-                              );
-                            }
-                          }}
-                          className="px-3 py-1 bg-red-100 text-red-700 rounded-sm text-xs font-bold uppercase hover:bg-red-200 transition-colors"
-                        >
-                          Reject
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="px-4 py-4 text-xs">
+                          <div>{getPayoutBadge(normStatus)}</div>
+                          {payout.payoutReference && (
+                            <div className="mt-1.5 font-mono text-[11px] text-green-800 bg-green-50 px-2 py-0.5 rounded-sm inline-block">
+                              UTR: {payout.payoutReference}
+                            </div>
+                          )}
+                          {payout.paymentMethod && (
+                            <div className="text-[11px] text-text-secondary mt-0.5">
+                              Method: {payout.paymentMethod}
+                            </div>
+                          )}
+                          {payout.rejectionReason && (
+                            <div className="mt-1 text-[11px] text-red-700">
+                              Rejected: {payout.rejectionReason}
+                            </div>
+                          )}
+                          {payout.failureReason && (
+                            <div className="mt-1 text-[11px] text-rose-700">
+                              Failed: {payout.failureReason}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-4 text-right space-y-1.5">
+                          {/* 1. Mark Under Review (from requested) */}
+                          {normStatus === "requested" && (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              <button
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `Move payout request of ${formatPrice(payout.amount)} for ${payout.businessName} to Under Review?`,
+                                    )
+                                  ) {
+                                    handlePayoutAction(
+                                      payout.vendorId,
+                                      payout._id,
+                                      "under_review",
+                                      "Marked under review by Admin",
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-blue-100 text-blue-800 rounded-sm text-xs font-bold hover:bg-blue-200 transition-colors"
+                              >
+                                Mark Under Review
+                              </button>
+                              <button
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `Approve payout request of ${formatPrice(payout.amount)} for ${payout.businessName}?\n\nIMPORTANT: Approving marks the request as verified for disbursement. It does NOT transfer money or mark the payout Completed until you record the Bank UTR.`,
+                                    )
+                                  ) {
+                                    handlePayoutAction(
+                                      payout.vendorId,
+                                      payout._id,
+                                      "approved",
+                                      "Approved for bank disbursement by Admin",
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-sm text-xs font-bold hover:bg-indigo-200 transition-colors"
+                              >
+                                Approve Request
+                              </button>
+                            </div>
+                          )}
+
+                          {/* 2. Approve Request (from under_review) */}
+                          {normStatus === "under_review" && (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              <button
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `Approve payout request of ${formatPrice(payout.amount)} for ${payout.businessName}?\n\nNote: This transitions the request to 'approved'. Actual bank transfer and UTR recording happen in the next step.`,
+                                    )
+                                  ) {
+                                    handlePayoutAction(
+                                      payout.vendorId,
+                                      payout._id,
+                                      "approved",
+                                      "Approved after Admin review",
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-sm text-xs font-bold hover:bg-indigo-200 transition-colors"
+                              >
+                                Approve Request
+                              </button>
+                            </div>
+                          )}
+
+                          {/* 3. Move to Processing (from approved) */}
+                          {normStatus === "approved" && (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              <button
+                                onClick={() => {
+                                  const method =
+                                    window.prompt(
+                                      "Enter payment method being used for bank transfer (e.g., NEFT, IMPS, RTGS, UPI):",
+                                      "NEFT",
+                                    ) || "NEFT";
+                                  if (
+                                    window.confirm(
+                                      `Mark payout of ${formatPrice(payout.amount)} as Processing (${method} transfer initiated)?`,
+                                    )
+                                  ) {
+                                    handlePayoutAction(
+                                      payout.vendorId,
+                                      payout._id,
+                                      "processing",
+                                      `Bank transfer initiated via ${method}`,
+                                      { paymentMethod: method },
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-purple-100 text-purple-800 rounded-sm text-xs font-bold hover:bg-purple-200 transition-colors"
+                              >
+                                Move to Processing
+                              </button>
+                            </div>
+                          )}
+
+                          {/* 4. Confirm Disbursement / Record UTR (ONLY from processing) */}
+                          {normStatus === "processing" && (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              <button
+                                onClick={() => {
+                                  const utr = window.prompt(
+                                    "Enter mandatory Bank Transfer UTR / Reference Number (6-64 alphanumeric characters):",
+                                  );
+                                  if (!utr || !utr.trim()) {
+                                    alert(
+                                      "Bank UTR / Reference Number is strictly required to mark a payout as Completed.",
+                                    );
+                                    return;
+                                  }
+                                  const method =
+                                    window.prompt(
+                                      "Confirm Payment Method (NEFT / IMPS / RTGS / UPI):",
+                                      payout.paymentMethod || "NEFT",
+                                    ) || "NEFT";
+                                  const proof =
+                                    window.prompt(
+                                      "Optional Disbursement Proof / Receipt Note:",
+                                      "",
+                                    ) || "";
+                                  if (
+                                    window.confirm(
+                                      `Confirm verified bank disbursement of ${formatPrice(payout.amount)} with UTR '${utr.trim()}'?`,
+                                    )
+                                  ) {
+                                    handlePayoutAction(
+                                      payout.vendorId,
+                                      payout._id,
+                                      "completed",
+                                      `Disbursed via ${method} (UTR: ${utr.trim()})`,
+                                      {
+                                        payoutReference: utr.trim(),
+                                        paymentMethod: method,
+                                        disbursementProof: proof,
+                                      },
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-green-100 text-green-800 rounded-sm text-xs font-bold hover:bg-green-200 transition-colors"
+                              >
+                                Confirm Disbursement (Record UTR)
+                              </button>
+                              <button
+                                onClick={() => {
+                                  const reason = window.prompt(
+                                    "Enter mandatory failure reason (reserved funds will be returned to vendor's available wallet balance):",
+                                  );
+                                  if (reason && reason.trim()) {
+                                    handlePayoutAction(
+                                      payout.vendorId,
+                                      payout._id,
+                                      "failed",
+                                      reason.trim(),
+                                      { reason: reason.trim() },
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-rose-100 text-rose-800 rounded-sm text-xs font-bold hover:bg-rose-200 transition-colors"
+                              >
+                                Mark Failed
+                              </button>
+                            </div>
+                          )}
+
+                          {/* 5. Reject Request (from requested, under_review, approved, frozen) */}
+                          {[
+                            "requested",
+                            "under_review",
+                            "approved",
+                            "frozen",
+                          ].includes(normStatus) && (
+                            <div className="flex justify-end">
+                              <button
+                                onClick={() => {
+                                  const reason = window.prompt(
+                                    "Enter mandatory reason for rejecting this payout request (reserved funds will be released back to the vendor's wallet):",
+                                  );
+                                  if (reason && reason.trim()) {
+                                    handlePayoutAction(
+                                      payout.vendorId,
+                                      payout._id,
+                                      "rejected",
+                                      reason.trim(),
+                                      { reason: reason.trim() },
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-red-100 text-red-700 rounded-sm text-xs font-bold hover:bg-red-200 transition-colors"
+                              >
+                                Reject Request
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
         </div>
+
+        {/* Payout Inspection Modal (Full Bank Details & Audit Trail) */}
+        {selectedPayoutDetail && (
+          <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+            <div className="bg-surface rounded-sm shadow-xl border border-secondary/20 max-w-2xl w-full p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+              <div className="flex justify-between items-start border-b border-secondary/10 pb-3">
+                <div>
+                  <h3 className="text-lg font-bold text-primary">
+                    Payout Request #{String(selectedPayoutDetail._id).slice(-8).toUpperCase()}
+                  </h3>
+                  <p className="text-xs text-text-secondary">
+                    Vendor: {selectedPayoutDetail.businessName} ({selectedPayoutDetail.email})
+                  </p>
+                </div>
+                <button
+                  onClick={() => setSelectedPayoutDetail(null)}
+                  className="text-text-secondary hover:text-primary font-bold text-sm"
+                >
+                  Close &times;
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 text-xs bg-secondary/5 p-4 rounded-sm">
+                <div>
+                  <p className="font-bold text-text-secondary uppercase">
+                    Verified Bank Account Details
+                  </p>
+                  <p className="mt-1">
+                    <span className="font-semibold">Account Holder:</span>{" "}
+                    {selectedPayoutDetail.bankDetails?.accountHolderName || "N/A"}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Bank Name:</span>{" "}
+                    {selectedPayoutDetail.bankDetails?.bankName || "N/A"}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Full Account No:</span>{" "}
+                    <span className="font-mono">
+                      {selectedPayoutDetail.bankDetails?.accountNumber || "N/A"}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold">IFSC Code:</span>{" "}
+                    <span className="font-mono">
+                      {selectedPayoutDetail.bankDetails?.ifscCode || "N/A"}
+                    </span>
+                  </p>
+                </div>
+                <div>
+                  <p className="font-bold text-text-secondary uppercase">
+                    Financial Snapshot
+                  </p>
+                  <p className="mt-1">
+                    <span className="font-semibold">Requested Amount:</span>{" "}
+                    {formatPrice(selectedPayoutDetail.amount)}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Available at Request:</span>{" "}
+                    {selectedPayoutDetail.availableBalanceAtRequest != null
+                      ? formatPrice(selectedPayoutDetail.availableBalanceAtRequest)
+                      : "N/A"}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Current Available:</span>{" "}
+                    {formatPrice(selectedPayoutDetail.currentAvailableBalance || 0)}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Current Reserved:</span>{" "}
+                    {formatPrice(selectedPayoutDetail.currentReservedBalance || 0)}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Prior Completed Payouts:</span>{" "}
+                    {selectedPayoutDetail.previousCompletedCount || 0}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-xs font-bold text-text-secondary uppercase mb-2">
+                  Immutable Payout Audit Trail
+                </h4>
+                {(!selectedPayoutDetail.auditTrail ||
+                  selectedPayoutDetail.auditTrail.length === 0) ? (
+                  <p className="text-xs text-text-secondary italic">
+                    No state transitions recorded yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {selectedPayoutDetail.auditTrail.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className="text-xs border border-secondary/10 p-2.5 rounded-sm bg-white"
+                      >
+                        <div className="flex justify-between font-bold text-primary">
+                          <span>
+                            {entry.fromStatus || "initial"} &rarr; {entry.toStatus}
+                          </span>
+                          <span className="text-text-secondary font-normal">
+                            {entry.timestamp
+                              ? new Date(entry.timestamp).toLocaleString()
+                              : ""}
+                          </span>
+                        </div>
+                        {entry.note && (
+                          <div className="text-text-secondary mt-0.5">
+                            Note/Reason: {entry.note}
+                          </div>
+                        )}
+                        {entry.payoutReference && (
+                          <div className="font-mono text-green-800 mt-0.5">
+                            UTR: {entry.payoutReference} ({entry.paymentMethod || "Bank"})
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // ===== VENDOR SETTLEMENT RECONCILIATION (STRICTLY READ-ONLY MODE) =====
+  const renderSettlementReconciliation = () => {
+    const summary = reconciliationReport?.summaryCards || {};
+    const counts = reconciliationReport?.classificationCounts || {};
+    const orderRows = reconciliationReport?.orders || [];
+    const pagination = reconciliationReport?.pagination || {
+      page: 1,
+      pages: 1,
+      total: 0,
+      limit: 25,
+    };
+    const selectedVendorInfo = reconciliationReport?.vendor || null;
+    const walletSnap = reconciliationReport?.walletSnapshot || null;
+
+    const quickClassifications = [
+      {
+        id: "ALL",
+        label: "All Delivered Orders",
+        count: counts.ALL_DELIVERED || 0,
+      },
+      {
+        id: "SETTLED_SUCCESSFULLY",
+        label: "Successfully Settled",
+        count: counts.SETTLED_SUCCESSFULLY || 0,
+      },
+      {
+        id: "SETTLEMENT_MISSING",
+        label: "Missing Settlement",
+        count: counts.SETTLEMENT_MISSING || 0,
+      },
+      {
+        id: "AWAITING_COD_REMITTANCE",
+        label: "Awaiting COD Remittance",
+        count: counts.AWAITING_COD_REMITTANCE || 0,
+      },
+      {
+        id: "RETURN_WINDOW_HOLD",
+        label: "Return-Window Hold",
+        count: counts.RETURN_WINDOW_HOLD || 0,
+      },
+      {
+        id: "RECONCILIATION_REQUIRED",
+        label: "Reconciliation Required",
+        count: counts.RECONCILIATION_REQUIRED || 0,
+      },
+      {
+        id: "ALREADY_REVERSED",
+        label: "Already Reversed",
+        count: counts.ALREADY_REVERSED || 0,
+      },
+      {
+        id: "TRANSFERRED_EXTERNAL_RAIL",
+        label: "Externally Transferred",
+        count: counts.TRANSFERRED_EXTERNAL_RAIL || 0,
+      },
+    ];
+
+    const getClassificationBadge = (classification, label) => {
+      const styles = {
+        SETTLED_SUCCESSFULLY:
+          "bg-green-100 text-green-800 border border-green-300",
+        SETTLEMENT_MISSING: "bg-red-100 text-red-800 border border-red-300",
+        AWAITING_PAYMENT:
+          "bg-amber-100 text-amber-800 border border-amber-300",
+        AWAITING_COD_REMITTANCE:
+          "bg-orange-100 text-orange-800 border border-orange-300",
+        RETURN_WINDOW_HOLD: "bg-blue-100 text-blue-800 border border-blue-300",
+        RECONCILIATION_REQUIRED:
+          "bg-rose-100 text-rose-900 border border-rose-400",
+        ALREADY_REVERSED:
+          "bg-purple-100 text-purple-800 border border-purple-300",
+        TRANSFERRED_EXTERNAL_RAIL:
+          "bg-indigo-100 text-indigo-800 border border-indigo-300",
+        INELIGIBLE: "bg-gray-100 text-gray-700 border border-gray-300",
+      };
+      return (
+        <span
+          className={`inline-block px-2 py-0.5 rounded-sm text-[11px] font-bold uppercase tracking-wider ${
+            styles[classification] || "bg-gray-100 text-gray-700"
+          }`}
+        >
+          {label || classification}
+        </span>
+      );
+    };
+
+    const updateFilter = (patch) => {
+      setReconciliationFilters((prev) => ({
+        ...prev,
+        ...patch,
+        page: patch.page !== undefined ? patch.page : 1,
+      }));
+    };
+
+    return (
+      <div className="space-y-6 animate-fade-in">
+        {/* Header & Read-Only Financial Safety Banner */}
+        <div className="flex flex-col md:flex-row justify-between md:items-center gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-2xl font-bold text-primary font-heading">
+                Vendor Settlement Reconciliation
+              </h2>
+              <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-sm text-[11px] font-bold uppercase tracking-wider">
+                Read-Only Audit Mode
+              </span>
+            </div>
+            <p className="text-xs text-text-secondary mt-1">
+              Forensic verification of historical delivered orders, expected vendor earnings, wallet credits, idempotency locks, and payout lifecycle.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setActiveTab("payouts")}
+              className="px-3 py-2 border border-secondary/20 hover:bg-secondary/10 rounded-sm text-xs font-bold uppercase text-text-primary transition-colors"
+            >
+              &larr; Back to Payouts
+            </button>
+            <button
+              onClick={handleExportReconciliationCsv}
+              disabled={
+                !selectedReconciliationVendorId || exportingReconciliationCsv
+              }
+              className="flex items-center gap-2 px-3 py-2 bg-primary hover:bg-accent text-white hover:text-primary rounded-sm text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-50"
+            >
+              <Download size={15} />{" "}
+              {exportingReconciliationCsv ? "Exporting CSV..." : "Export CSV"}
+            </button>
+            <button
+              onClick={() =>
+                fetchVendorReconciliationReport(
+                  selectedReconciliationVendorId,
+                  reconciliationFilters,
+                )
+              }
+              disabled={!selectedReconciliationVendorId || reconciliationLoading}
+              className="flex items-center gap-2 px-3 py-2 bg-secondary/10 hover:bg-secondary/20 rounded-sm text-xs font-bold text-text-primary transition-colors"
+            >
+              <RefreshCw
+                size={15}
+                className={reconciliationLoading ? "animate-spin" : ""}
+              />{" "}
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <div className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-sm flex items-start gap-3 text-xs text-amber-950">
+          <ShieldCheck className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-bold uppercase tracking-wider">
+              Financial Non-Mutation Guarantee:
+            </span>{" "}
+            This reconciliation engine operates in strictly{" "}
+            <strong>READ-ONLY MODE</strong>. Inspecting orders, filtering missing
+            earnings, or exporting reports will never automatically credit
+            vendor wallets, alter settlement statuses, create payout requests, or
+            trigger bank/Razorpay Route transfers.
+          </div>
+        </div>
+
+        {/* 1.1 Vendor Selector & Search */}
+        <div className="bg-surface p-5 rounded-sm border border-secondary/10 shadow-sm space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+            <div className="md:col-span-5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-text-secondary mb-1">
+                Search Vendor (Business Name, Email, or Vendor ID)
+              </label>
+              <input
+                type="text"
+                value={reconciliationVendorSearch}
+                onChange={(e) => setReconciliationVendorSearch(e.target.value)}
+                placeholder="Type vendor name, email, or 24-char Vendor ID..."
+                className="w-full px-3 py-2 border border-secondary/20 rounded-sm bg-background text-sm focus:border-accent outline-none"
+              />
+            </div>
+            <div className="md:col-span-5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-text-secondary mb-1">
+                Select Vendor to Reconcile ({reconciliationVendors.length} found)
+              </label>
+              <select
+                value={selectedReconciliationVendorId}
+                onChange={(e) => {
+                  setSelectedReconciliationVendorId(e.target.value);
+                  setReconciliationFilters((prev) => ({ ...prev, page: 1 }));
+                }}
+                className="w-full px-3 py-2 border border-secondary/20 rounded-sm bg-background text-sm font-medium text-primary focus:border-accent outline-none"
+              >
+                <option value="">-- Select a Vendor --</option>
+                {reconciliationVendors.map((v) => (
+                  <option key={v._id} value={v._id}>
+                    {v.businessName} ({v.email}) — [{String(v._id).slice(-8)}] •
+                    Avail: {formatPrice(v.availableBalance || 0)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <button
+                onClick={() =>
+                  fetchVendorReconciliationReport(
+                    selectedReconciliationVendorId,
+                    reconciliationFilters,
+                  )
+                }
+                disabled={!selectedReconciliationVendorId || reconciliationLoading}
+                className="w-full py-2 px-4 bg-primary text-white rounded-sm text-xs font-bold uppercase tracking-wider hover:bg-accent hover:text-primary transition-colors disabled:opacity-50"
+              >
+                Run Audit
+              </button>
+            </div>
+          </div>
+
+          {selectedVendorInfo && (
+            <div className="pt-3 border-t border-secondary/10 flex flex-wrap justify-between items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                <span>
+                  <strong className="text-primary">Vendor:</strong>{" "}
+                  {selectedVendorInfo.businessName} ({selectedVendorInfo.email})
+                </span>
+                <span className="font-mono text-text-secondary">
+                  ID: {selectedVendorInfo._id}
+                </span>
+                <span>
+                  <strong className="text-primary">Plan:</strong>{" "}
+                  <span className="uppercase font-semibold">
+                    {selectedVendorInfo.plan}
+                  </span>{" "}
+                  (Commission: {selectedVendorInfo.effectiveCommissionRate}%)
+                </span>
+                {selectedVendorInfo.payoutsFrozen && (
+                  <span className="px-2 py-0.5 bg-red-100 text-red-800 font-bold rounded-sm">
+                    PAYOUTS FROZEN (Debt:{" "}
+                    {formatPrice(selectedVendorInfo.reconciliationDebt || 0)})
+                  </span>
+                )}
+              </div>
+              {walletSnap && (
+                <div className="flex flex-wrap items-center gap-3 bg-secondary/5 px-3 py-1.5 rounded-sm">
+                  <span>
+                    Wallet Available:{" "}
+                    <strong className="text-green-700">
+                      {formatPrice(walletSnap.availableBalance || 0)}
+                    </strong>
+                  </span>
+                  <span>|</span>
+                  <span>
+                    Pending Hold:{" "}
+                    <strong className="text-blue-700">
+                      {formatPrice(walletSnap.pendingBalance || 0)}
+                    </strong>
+                  </span>
+                  <span>|</span>
+                  <span>
+                    Reserved Payout:{" "}
+                    <strong className="text-indigo-700">
+                      {formatPrice(walletSnap.reservedForPayout || 0)}
+                    </strong>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {reconciliationError && (
+          <div className="p-4 bg-red-50 border border-red-200 rounded-sm text-red-700 text-sm">
+            {reconciliationError}
+          </div>
+        )}
+
+        {/* 1.3 Vendor Summary Cards (10 Authoritative Cards) */}
+        {reconciliationReport && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+            {/* Card 1 */}
+            <div className="bg-surface p-4 rounded-sm border border-secondary/15 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-text-secondary">
+                1. Total Successfully Delivered Orders
+              </div>
+              <div className="text-2xl font-bold text-primary mt-1">
+                {summary.totalSuccessfullyDeliveredOrders || 0}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Historical delivered VendorOrders
+              </div>
+            </div>
+
+            {/* Card 2 */}
+            <div className="bg-surface p-4 rounded-sm border border-secondary/15 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-text-secondary">
+                2. Total Delivered Order Value
+              </div>
+              <div className="text-2xl font-bold text-primary mt-1">
+                {formatPrice(summary.totalDeliveredOrderValue || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Net vendor subtotal of delivered orders
+              </div>
+            </div>
+
+            {/* Card 3 */}
+            <div className="bg-surface p-4 rounded-sm border border-secondary/15 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-text-secondary">
+                3. Total Vendor Earnings Expected
+              </div>
+              <div className="text-2xl font-bold text-primary mt-1">
+                {formatPrice(summary.totalVendorEarningsExpected || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Subtotal minus platform commission
+              </div>
+            </div>
+
+            {/* Card 4 */}
+            <div className="bg-surface p-4 rounded-sm border border-green-200 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-green-800">
+                4. Total Vendor Earnings Settled
+              </div>
+              <div className="text-2xl font-bold text-green-700 mt-1">
+                {formatPrice(summary.totalVendorEarningsSettled || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Verified in wallet / external rail (
+                {counts.SETTLED_SUCCESSFULLY || 0} orders)
+              </div>
+            </div>
+
+            {/* Card 5 */}
+            <div className="bg-surface p-4 rounded-sm border border-red-200 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-red-800">
+                5. Total Earnings Awaiting Settlement
+              </div>
+              <div className="text-2xl font-bold text-red-700 mt-1">
+                {formatPrice(summary.totalEarningsAwaitingSettlement || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Eligible delivered orders missing settlement (
+                {counts.SETTLEMENT_MISSING || 0})
+              </div>
+            </div>
+
+            {/* Card 6 */}
+            <div className="bg-surface p-4 rounded-sm border border-orange-200 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-orange-800">
+                6. Earnings Awaiting COD Remittance
+              </div>
+              <div className="text-2xl font-bold text-orange-700 mt-1">
+                {formatPrice(summary.earningsAwaitingCodRemittance || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Delivered COD awaiting courier remittance (
+                {counts.AWAITING_COD_REMITTANCE || 0})
+              </div>
+            </div>
+
+            {/* Card 7 */}
+            <div className="bg-surface p-4 rounded-sm border border-blue-200 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-blue-800">
+                7. Earnings Under Return-Window Hold
+              </div>
+              <div className="text-2xl font-bold text-blue-700 mt-1">
+                {formatPrice(summary.earningsUnderReturnWindowHold || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Credited to pendingBalance until holdUntil (
+                {counts.RETURN_WINDOW_HOLD || 0})
+              </div>
+            </div>
+
+            {/* Card 8 */}
+            <div className="bg-surface p-4 rounded-sm border border-rose-300 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-rose-900">
+                8. Earnings Requiring Reconciliation
+              </div>
+              <div className="text-2xl font-bold text-rose-700 mt-1">
+                {formatPrice(summary.earningsRequiringReconciliation || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Anomalies / missing wallet credit or lock (
+                {counts.RECONCILIATION_REQUIRED || 0})
+              </div>
+            </div>
+
+            {/* Card 9 */}
+            <div className="bg-surface p-4 rounded-sm border border-indigo-200 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-indigo-800">
+                9. Total Reserved for Payout
+              </div>
+              <div className="text-2xl font-bold text-indigo-700 mt-1">
+                {formatPrice(summary.totalAmountReservedForPayout || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Currently locked in active payout requests
+              </div>
+            </div>
+
+            {/* Card 10 */}
+            <div className="bg-surface p-4 rounded-sm border border-emerald-200 shadow-sm">
+              <div className="text-[11px] font-bold uppercase text-emerald-800">
+                10. Total Successfully Disbursed
+              </div>
+              <div className="text-2xl font-bold text-emerald-700 mt-1">
+                {formatPrice(summary.totalSuccessfullyDisbursed || 0)}
+              </div>
+              <div className="text-[11px] text-text-secondary mt-1">
+                Completed bank payouts with verified UTR
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 1.2 Filters & Prominent "Only Show Orders With Missing Vendor Earnings" Toggle */}
+        <div className="bg-surface p-5 rounded-sm border border-secondary/10 shadow-sm space-y-4">
+          {/* Prominent Missing Earnings Filter Banner */}
+          <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 pb-3 border-b border-secondary/10">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  updateFilter({
+                    onlyMissingEarnings:
+                      !reconciliationFilters.onlyMissingEarnings,
+                  })
+                }
+                className={`px-4 py-2 rounded-sm text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-all border ${
+                  reconciliationFilters.onlyMissingEarnings
+                    ? "bg-red-600 text-white border-red-700 shadow-sm"
+                    : "bg-red-50 text-red-800 border-red-200 hover:bg-red-100"
+                }`}
+              >
+                <AlertCircle size={15} />
+                Only Show Orders With Missing Vendor Earnings (
+                {counts.MISSING_VENDOR_EARNINGS || 0})
+              </button>
+              {reconciliationFilters.onlyMissingEarnings && (
+                <span className="text-xs font-semibold text-red-700">
+                  Showing only delivered orders where vendor earnings were not
+                  properly credited or settled.
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                setReconciliationFilters({
+                  startDate: "",
+                  endDate: "",
+                  orderIdSearch: "",
+                  settlementStatus: "all",
+                  fulfillmentStatus: "delivered",
+                  paymentMethod: "all",
+                  classification: "ALL",
+                  onlyMissingEarnings: false,
+                  sortBy: "deliveredAt",
+                  sortDir: "desc",
+                  page: 1,
+                  limit: 25,
+                })
+              }
+              className="text-xs text-text-secondary hover:text-primary underline self-start sm:self-auto"
+            >
+              Reset All Filters
+            </button>
+          </div>
+
+          {/* Quick Classification Filter Pills */}
+          <div className="flex flex-wrap gap-1.5">
+            {quickClassifications.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() =>
+                  updateFilter({
+                    classification: item.id,
+                    onlyMissingEarnings: false,
+                  })
+                }
+                className={`px-3 py-1.5 rounded-sm text-xs font-bold transition-colors ${
+                  !reconciliationFilters.onlyMissingEarnings &&
+                  reconciliationFilters.classification === item.id
+                    ? "bg-primary text-white"
+                    : "bg-secondary/10 text-text-secondary hover:bg-secondary/20"
+                }`}
+              >
+                {item.label} ({item.count})
+              </button>
+            ))}
+          </div>
+
+          {/* Detailed Filter Controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-3 pt-2">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-text-secondary mb-1">
+                Order ID / AWB Search
+              </label>
+              <input
+                type="text"
+                value={reconciliationFilters.orderIdSearch}
+                onChange={(e) =>
+                  updateFilter({ orderIdSearch: e.target.value })
+                }
+                placeholder="Order ID, VO ID, AWB..."
+                className="w-full px-2.5 py-1.5 border border-secondary/20 rounded-sm bg-background text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-text-secondary mb-1">
+                Delivered From
+              </label>
+              <input
+                type="date"
+                value={reconciliationFilters.startDate}
+                onChange={(e) => updateFilter({ startDate: e.target.value })}
+                className="w-full px-2.5 py-1.5 border border-secondary/20 rounded-sm bg-background text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-text-secondary mb-1">
+                Delivered To
+              </label>
+              <input
+                type="date"
+                value={reconciliationFilters.endDate}
+                onChange={(e) => updateFilter({ endDate: e.target.value })}
+                className="w-full px-2.5 py-1.5 border border-secondary/20 rounded-sm bg-background text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-text-secondary mb-1">
+                Payment Method
+              </label>
+              <select
+                value={reconciliationFilters.paymentMethod}
+                onChange={(e) =>
+                  updateFilter({ paymentMethod: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 border border-secondary/20 rounded-sm bg-background text-xs"
+              >
+                <option value="all">All Methods</option>
+                <option value="Prepaid">Prepaid</option>
+                <option value="COD">COD</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-text-secondary mb-1">
+                Settlement Status
+              </label>
+              <select
+                value={reconciliationFilters.settlementStatus}
+                onChange={(e) =>
+                  updateFilter({ settlementStatus: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 border border-secondary/20 rounded-sm bg-background text-xs"
+              >
+                <option value="all">All Settlement States</option>
+                <option value="unsettled">Unsettled</option>
+                <option value="pending_cod_remittance">
+                  Pending COD Remittance
+                </option>
+                <option value="on_hold">On Hold (Return Window)</option>
+                <option value="settled">Settled</option>
+                <option value="reversed">Reversed</option>
+                <option value="reconciliation_required">
+                  Reconciliation Required
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-text-secondary mb-1">
+                Fulfillment Scope
+              </label>
+              <select
+                value={reconciliationFilters.fulfillmentStatus}
+                onChange={(e) =>
+                  updateFilter({ fulfillmentStatus: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 border border-secondary/20 rounded-sm bg-background text-xs"
+              >
+                <option value="delivered">Delivered Orders Only</option>
+                <option value="all">All Fulfillment Statuses</option>
+                <option value="shipped">Shipped</option>
+                <option value="returned">Returned</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* 2. Historical Delivered Orders Table */}
+        <div className="bg-surface rounded-sm shadow-sm border border-secondary/10 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-secondary/10 flex flex-wrap justify-between items-center gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-primary uppercase tracking-wider">
+                Historical Delivered Orders &amp; Settlement Ledger (
+                {pagination.total || 0} matching orders)
+              </h3>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-text-secondary font-medium">Sort by:</span>
+              <select
+                value={reconciliationFilters.sortBy}
+                onChange={(e) => updateFilter({ sortBy: e.target.value })}
+                className="px-2 py-1 border border-secondary/20 rounded-sm bg-background text-xs"
+              >
+                <option value="deliveredAt">Delivered Date</option>
+                <option value="orderDate">Order Date</option>
+                <option value="expectedNetEarnings">Expected Earnings</option>
+                <option value="subtotal">Order Amount</option>
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  updateFilter({
+                    sortDir:
+                      reconciliationFilters.sortDir === "desc" ? "asc" : "desc",
+                  })
+                }
+                className="px-2 py-1 border border-secondary/20 rounded-sm bg-background text-xs font-bold"
+              >
+                {reconciliationFilters.sortDir === "desc"
+                  ? "DESC ↓"
+                  : "ASC ↑"}
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-secondary/5 border-b border-secondary/10 text-text-secondary uppercase font-bold tracking-wider">
+                <tr>
+                  <th className="px-3.5 py-3">Order / VendorOrder ID</th>
+                  <th className="px-3.5 py-3">Order &amp; Delivered Date</th>
+                  <th className="px-3.5 py-3">Customer</th>
+                  <th className="px-3.5 py-3">Payment</th>
+                  <th className="px-3.5 py-3 text-right">
+                    Subtotal / Discount
+                  </th>
+                  <th className="px-3.5 py-3 text-right">Commission</th>
+                  <th className="px-3.5 py-3 text-right">Expected Earnings</th>
+                  <th className="px-3.5 py-3">Fulfillment</th>
+                  <th className="px-3.5 py-3">
+                    Settlement &amp; Classification
+                  </th>
+                  <th className="px-3.5 py-3">Wallet Credit</th>
+                  <th className="px-3.5 py-3">Payout Ref</th>
+                  <th className="px-3.5 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-secondary/10">
+                {reconciliationLoading ? (
+                  <tr>
+                    <td
+                      colSpan="12"
+                      className="px-6 py-12 text-center text-text-secondary"
+                    >
+                      <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-primary" />
+                      Reconciling vendor orders, wallet ledger, and idempotency
+                      locks...
+                    </td>
+                  </tr>
+                ) : orderRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan="12"
+                      className="px-6 py-12 text-center text-text-secondary"
+                    >
+                      {selectedReconciliationVendorId
+                        ? "No orders match the current reconciliation filters."
+                        : "Select a vendor above to inspect historical delivered orders."}
+                    </td>
+                  </tr>
+                ) : (
+                  orderRows.map((row) => {
+                    const isMissingOrAnomaly =
+                      row.diagnosis?.hasMissingEarnings ||
+                      row.diagnosis?.requiresAction;
+                    return (
+                      <tr
+                        key={row.vendorOrderId}
+                        className={`hover:bg-secondary/5 transition-colors ${
+                          isMissingOrAnomaly ? "bg-red-50/30" : ""
+                        }`}
+                      >
+                        <td className="px-3.5 py-3">
+                          <div className="font-mono font-bold text-primary">
+                            Order: #{row.parentOrderShortId}
+                          </div>
+                          <div className="font-mono text-[11px] text-text-secondary">
+                            VO: #{row.vendorOrderShortId}
+                          </div>
+                          {row.isMultiVendorParentOrder && (
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded text-[10px] font-semibold">
+                              Multi-Vendor ({row.siblingVendorOrderCount}{" "}
+                              splits)
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3 whitespace-nowrap">
+                          <div>
+                            <span className="text-text-secondary">
+                              Ordered:
+                            </span>{" "}
+                            {row.orderDate
+                              ? new Date(row.orderDate).toLocaleDateString()
+                              : "N/A"}
+                          </div>
+                          <div className="font-semibold text-primary mt-0.5">
+                            <span className="text-text-secondary font-normal">
+                              Delivered:
+                            </span>{" "}
+                            {row.deliveredAt
+                              ? new Date(row.deliveredAt).toLocaleDateString()
+                              : "Not Recorded"}
+                          </div>
+                          {row.settledAt && (
+                            <div className="text-[10px] text-green-700 mt-0.5">
+                              Settled:{" "}
+                              {new Date(row.settledAt).toLocaleDateString()}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3">
+                          <div className="font-medium text-primary">
+                            {row.customer?.maskedName || "N/A"}
+                          </div>
+                          <div className="text-[11px] text-text-secondary">
+                            {[row.customer?.city, row.customer?.state]
+                              .filter(Boolean)
+                              .join(", ") || row.customer?.maskedPhone}
+                          </div>
+                        </td>
+
+                        <td className="px-3.5 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-sm text-[10px] font-bold uppercase ${
+                              row.paymentMethod === "COD"
+                                ? "bg-amber-100 text-amber-900"
+                                : "bg-emerald-100 text-emerald-900"
+                            }`}
+                          >
+                            {row.paymentMethod}
+                          </span>
+                          <div className="text-[10px] text-text-secondary mt-0.5">
+                            {row.paymentStatus}
+                          </div>
+                          {row.paymentMethod === "COD" && (
+                            <div
+                              className={`text-[10px] font-semibold ${
+                                row.codRemittanceVerified
+                                  ? "text-green-700"
+                                  : "text-orange-700"
+                              }`}
+                            >
+                              {row.codRemittanceVerified
+                                ? "COD Remitted"
+                                : "COD Unremitted"}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3 text-right font-mono">
+                          <div className="font-bold text-primary">
+                            {formatPrice(row.financials?.subtotal || 0)}
+                          </div>
+                          {(row.financials?.discountShare || 0) > 0 && (
+                            <div className="text-[10px] text-amber-700">
+                              Disc: -{formatPrice(row.financials.discountShare)}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3 text-right font-mono text-text-secondary">
+                          {formatPrice(row.financials?.commission || 0)}
+                        </td>
+
+                        <td className="px-3.5 py-3 text-right font-mono">
+                          <div className="font-bold text-primary">
+                            {formatPrice(
+                              row.financials?.expectedNetEarnings || 0,
+                            )}
+                          </div>
+                          {row.financials?.discrepancyAmount > 0 &&
+                            row.isDelivered && (
+                              <div className="text-[10px] font-bold text-red-600">
+                                Diff: -
+                                {formatPrice(row.financials.discrepancyAmount)}
+                              </div>
+                            )}
+                        </td>
+
+                        <td className="px-3.5 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-sm text-[10px] font-bold uppercase ${
+                              row.isDelivered
+                                ? "bg-green-100 text-green-800"
+                                : "bg-gray-100 text-gray-700"
+                            }`}
+                          >
+                            {row.fulfillmentStatus}
+                          </span>
+                          {row.shipment?.awbCode && (
+                            <div className="text-[10px] font-mono text-text-secondary mt-0.5">
+                              AWB: {row.shipment.awbCode}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3">
+                          <div>
+                            {getClassificationBadge(
+                              row.classification,
+                              row.classificationLabel,
+                            )}
+                          </div>
+                          <div className="text-[10px] text-text-secondary mt-1">
+                            DB Status:{" "}
+                            <span className="font-mono font-semibold">
+                              {row.settlementStatus}
+                            </span>
+                          </div>
+                          {row.diagnosis?.title && (
+                            <div className="text-[10px] text-text-secondary mt-0.5 max-w-[210px] truncate" title={row.diagnosis.explanation}>
+                              {row.diagnosis.title}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-sm text-[10px] font-bold uppercase ${
+                              row.walletCreditFound
+                                ? "bg-green-100 text-green-800"
+                                : "bg-red-100 text-red-800"
+                            }`}
+                          >
+                            {row.walletCreditFound ? "YES" : "NO"}
+                          </span>
+                          {row.walletCreditFound && (
+                            <div className="font-mono text-[11px] text-green-800 mt-0.5">
+                              {formatPrice(
+                                row.financials?.actualWalletCredit || 0,
+                              )}
+                            </div>
+                          )}
+                          {row.walletEvidence?.isLegacyFormat && (
+                            <div className="text-[10px] text-indigo-700 font-semibold">
+                              Legacy Entry
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3 font-mono text-[11px]">
+                          {row.payoutReference ? (
+                            <span className="text-primary font-semibold">
+                              {row.payoutReference}
+                            </span>
+                          ) : (
+                            <span className="text-text-secondary">—</span>
+                          )}
+                        </td>
+
+                        <td className="px-3.5 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenInvestigationModal(row)}
+                            className={`px-2.5 py-1.5 rounded-sm text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                              isMissingOrAnomaly
+                                ? "bg-red-600 text-white hover:bg-red-700 shadow-sm"
+                                : "bg-secondary/10 text-primary hover:bg-secondary/20"
+                            }`}
+                          >
+                            {isMissingOrAnomaly
+                              ? "Investigate / Review Settlement"
+                              : "Inspect Details"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination Footer */}
+          {pagination.pages > 1 && (
+            <div className="px-5 py-3 border-t border-secondary/10 flex justify-between items-center text-xs">
+              <div className="text-text-secondary">
+                Page <strong>{pagination.page}</strong> of{" "}
+                <strong>{pagination.pages}</strong> ({pagination.total} total
+                orders)
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={pagination.page <= 1}
+                  onClick={() => updateFilter({ page: pagination.page - 1 })}
+                  className="px-3 py-1 border border-secondary/20 rounded-sm disabled:opacity-40 hover:bg-secondary/10 font-bold"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={pagination.page >= pagination.pages}
+                  onClick={() => updateFilter({ page: pagination.page + 1 })}
+                  className="px-3 py-1 border border-secondary/20 rounded-sm disabled:opacity-40 hover:bg-secondary/10 font-bold"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 4. Missing Settlement Investigation Modal (Read-Only Forensic View) */}
+        {investigationModalOrder && (
+          <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+            <div className="bg-surface rounded-sm shadow-2xl border border-secondary/20 max-w-4xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto animate-fade-in">
+              <div className="flex justify-between items-start border-b border-secondary/10 pb-4">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <h3 className="text-lg font-bold text-primary">
+                      Settlement Forensic Investigation — VO #
+                      {investigationModalOrder.vendorOrderShortId}
+                    </h3>
+                    {getClassificationBadge(
+                      investigationModalOrder.classification,
+                      investigationModalOrder.classificationLabel,
+                    )}
+                  </div>
+                  <p className="text-xs text-text-secondary mt-1 font-mono">
+                    VendorOrder ID: {investigationModalOrder.vendorOrderId} |
+                    Parent Order ID:{" "}
+                    {investigationModalOrder.parentOrderId || "N/A"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInvestigationModalOrder(null)}
+                  className="text-text-secondary hover:text-red-600 font-bold text-sm px-2 py-1"
+                >
+                  Close &times;
+                </button>
+              </div>
+
+              {investigationModalLoading && (
+                <div className="text-xs text-text-secondary flex items-center gap-2">
+                  <RefreshCw size={14} className="animate-spin text-primary" />
+                  Refreshing deep forensic evidence...
+                </div>
+              )}
+
+              {/* Forensic Root Cause Diagnosis Banner */}
+              <div
+                className={`p-4 rounded-sm border text-xs space-y-1 ${
+                  investigationModalOrder.diagnosis?.hasMissingEarnings ||
+                  investigationModalOrder.diagnosis?.requiresAction
+                    ? "bg-red-50 border-red-200 text-red-950"
+                    : "bg-emerald-50 border-emerald-200 text-emerald-950"
+                }`}
+              >
+                <div className="font-bold uppercase tracking-wider flex items-center justify-between">
+                  <span>
+                    Diagnosis: {investigationModalOrder.diagnosis?.title}
+                  </span>
+                  <span className="font-mono text-[11px]">
+                    [{investigationModalOrder.diagnosis?.code}]
+                  </span>
+                </div>
+                <p className="leading-relaxed">
+                  {investigationModalOrder.diagnosis?.explanation}
+                </p>
+              </div>
+
+              {/* Grid 1: Order, Logistics & Payment Evidence */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                <div className="p-3.5 bg-secondary/5 rounded-sm border border-secondary/10 space-y-1.5">
+                  <div className="font-bold text-primary uppercase tracking-wider border-b border-secondary/10 pb-1">
+                    Order &amp; Vendor Identity
+                  </div>
+                  <p>
+                    <span className="font-semibold">Parent Order ID:</span>{" "}
+                    <span className="font-mono">
+                      {investigationModalOrder.parentOrderId || "Missing"}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold">VendorOrder ID:</span>{" "}
+                    <span className="font-mono">
+                      {investigationModalOrder.vendorOrderId}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold">Vendor:</span>{" "}
+                    {investigationModalOrder.vendorSummary?.businessName ||
+                      selectedVendorInfo?.businessName}{" "}
+                    ({investigationModalOrder.vendorId})
+                  </p>
+                  <p>
+                    <span className="font-semibold">Multi-Vendor Split:</span>{" "}
+                    {investigationModalOrder.isMultiVendorParentOrder
+                      ? `Yes (${investigationModalOrder.siblingVendorOrderCount} VendorOrders)`
+                      : "Single-Vendor Order"}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Customer (Masked):</span>{" "}
+                    {investigationModalOrder.customer?.maskedName} (
+                    {investigationModalOrder.customer?.maskedPhone})
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-secondary/5 rounded-sm border border-secondary/10 space-y-1.5">
+                  <div className="font-bold text-primary uppercase tracking-wider border-b border-secondary/10 pb-1">
+                    Delivery &amp; Shiprocket Evidence
+                  </div>
+                  <p>
+                    <span className="font-semibold">Fulfillment Status:</span>{" "}
+                    <span className="font-mono font-bold uppercase">
+                      {investigationModalOrder.fulfillmentStatus}
+                    </span>{" "}
+                    (Legacy: {investigationModalOrder.legacyStatus})
+                  </p>
+                  <p>
+                    <span className="font-semibold">Delivered Timestamp:</span>{" "}
+                    {investigationModalOrder.deliveredAt
+                      ? new Date(
+                          investigationModalOrder.deliveredAt,
+                        ).toLocaleString()
+                      : "Not Recorded"}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Shiprocket Shipment:</span>{" "}
+                    <span className="font-mono">
+                      {investigationModalOrder.shipment?.shipmentId || "None"}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold">AWB Code:</span>{" "}
+                    <span className="font-mono">
+                      {investigationModalOrder.shipment?.awbCode || "None"}
+                    </span>{" "}
+                    ({investigationModalOrder.shipment?.courierName || "N/A"})
+                  </p>
+                  <p>
+                    <span className="font-semibold">Admin Overrides:</span>{" "}
+                    {investigationModalOrder.deliveryOverrides?.length || 0}{" "}
+                    recorded
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-secondary/5 rounded-sm border border-secondary/10 space-y-1.5">
+                  <div className="font-bold text-primary uppercase tracking-wider border-b border-secondary/10 pb-1">
+                    Payment, COD &amp; Hold Status
+                  </div>
+                  <p>
+                    <span className="font-semibold">Payment Method:</span>{" "}
+                    {investigationModalOrder.paymentMethod} (
+                    {investigationModalOrder.paymentMethodRaw})
+                  </p>
+                  <p>
+                    <span className="font-semibold">Parent Payment Status:</span>{" "}
+                    <span className="font-mono font-bold">
+                      {investigationModalOrder.paymentStatus}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold">COD Remitted:</span>{" "}
+                    {investigationModalOrder.paymentMethod === "COD"
+                      ? investigationModalOrder.codRemittanceVerified
+                        ? `Yes (${investigationModalOrder.codRemittanceReference || "Verified"})`
+                        : "NO — Awaiting Courier Remittance"
+                      : "N/A (Prepaid)"}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Hold Expiration:</span>{" "}
+                    {investigationModalOrder.holdUntil
+                      ? `${new Date(investigationModalOrder.holdUntil).toLocaleString()} (${
+                          investigationModalOrder.holdExpired
+                            ? "Expired"
+                            : "Active Hold"
+                        })`
+                      : "None"}
+                  </p>
+                  <p>
+                    <span className="font-semibold">DB Settlement Status:</span>{" "}
+                    <span className="font-mono font-bold">
+                      {investigationModalOrder.settlementStatus}
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              {/* Financial Breakdown Table */}
+              <div className="border border-secondary/15 rounded-sm overflow-hidden">
+                <div className="bg-secondary/10 px-4 py-2 text-xs font-bold uppercase text-primary">
+                  Authoritative Expected vs. Actual Vendor Earnings Breakdown
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 divide-x divide-y sm:divide-y-0 divide-secondary/10 text-xs p-3 bg-white">
+                  <div className="p-2">
+                    <div className="text-[10px] uppercase text-text-secondary">
+                      Gross Items
+                    </div>
+                    <div className="font-mono font-bold text-primary mt-0.5">
+                      {formatPrice(
+                        investigationModalOrder.financials?.grossSubtotal || 0,
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2">
+                    <div className="text-[10px] uppercase text-text-secondary">
+                      Discount Share
+                    </div>
+                    <div className="font-mono font-bold text-amber-700 mt-0.5">
+                      -
+                      {formatPrice(
+                        investigationModalOrder.financials?.discountShare || 0,
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2">
+                    <div className="text-[10px] uppercase text-text-secondary">
+                      Vendor Subtotal
+                    </div>
+                    <div className="font-mono font-bold text-primary mt-0.5">
+                      {formatPrice(
+                        investigationModalOrder.financials?.subtotal || 0,
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2">
+                    <div className="text-[10px] uppercase text-text-secondary">
+                      Commission (
+                      {
+                        investigationModalOrder.financials
+                          ?.effectiveCommissionRate
+                      }
+                      %)
+                    </div>
+                    <div className="font-mono font-bold text-text-secondary mt-0.5">
+                      -
+                      {formatPrice(
+                        investigationModalOrder.financials?.commission || 0,
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2 bg-primary/5">
+                    <div className="text-[10px] uppercase font-bold text-primary">
+                      Expected Net Earnings
+                    </div>
+                    <div className="font-mono font-bold text-primary text-sm mt-0.5">
+                      {formatPrice(
+                        investigationModalOrder.financials
+                          ?.expectedNetEarnings || 0,
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2">
+                    <div className="text-[10px] uppercase text-text-secondary">
+                      Actual Wallet Credit
+                    </div>
+                    <div className="font-mono font-bold text-green-700 text-sm mt-0.5">
+                      {formatPrice(
+                        investigationModalOrder.financials
+                          ?.actualWalletCredit || 0,
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2">
+                    <div className="text-[10px] uppercase text-text-secondary">
+                      Unsettled Discrepancy
+                    </div>
+                    <div
+                      className={`font-mono font-bold text-sm mt-0.5 ${
+                        (investigationModalOrder.financials
+                          ?.discrepancyAmount || 0) > 0
+                          ? "text-red-600"
+                          : "text-green-700"
+                      }`}
+                    >
+                      {formatPrice(
+                        investigationModalOrder.financials?.discrepancyAmount ||
+                          0,
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Wallet Transactions, Idempotency Locks & External Transfers */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                {/* Wallet Transactions Found */}
+                <div className="border border-secondary/15 rounded-sm p-3.5 space-y-2">
+                  <div className="font-bold text-primary uppercase tracking-wider">
+                    Wallet Transactions Matched (
+                    {(investigationModalOrder.walletEvidence?.earningTransactions
+                      ?.length || 0) +
+                      (investigationModalOrder.walletEvidence
+                        ?.commissionTransactions?.length || 0) +
+                      (investigationModalOrder.walletEvidence
+                        ?.reversalTransactions?.length || 0)}
+                    )
+                  </div>
+                  {(investigationModalOrder.walletEvidence?.earningTransactions
+                    ?.length || 0) === 0 &&
+                  (investigationModalOrder.walletEvidence?.reversalTransactions
+                    ?.length || 0) === 0 ? (
+                    <p className="text-red-700 italic">
+                      No vendor wallet credit transactions found for this order.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                      {[
+                        ...(investigationModalOrder.walletEvidence
+                          ?.earningTransactions || []),
+                        ...(investigationModalOrder.walletEvidence
+                          ?.commissionTransactions || []),
+                        ...(investigationModalOrder.walletEvidence
+                          ?.reversalTransactions || []),
+                      ].map((tx, idx) => (
+                        <div
+                          key={tx._id || idx}
+                          className="p-2 bg-secondary/5 rounded-sm border border-secondary/10 font-mono text-[11px]"
+                        >
+                          <div className="flex justify-between font-bold">
+                            <span className="uppercase">{tx.type}</span>
+                            <span>{formatPrice(tx.amount)}</span>
+                          </div>
+                          <div className="text-text-secondary truncate">
+                            {tx.description}
+                          </div>
+                          <div className="text-[10px] text-text-secondary">
+                            Key: {tx.idempotencyKey || "Legacy (None)"} |{" "}
+                            {tx.date
+                              ? new Date(tx.date).toLocaleString()
+                              : "N/A"}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Idempotency Locks & External Transfers */}
+                <div className="border border-secondary/15 rounded-sm p-3.5 space-y-3">
+                  <div>
+                    <div className="font-bold text-primary uppercase tracking-wider mb-1">
+                      FinancialIdempotencyLock Records (
+                      {investigationModalOrder.idempotencyLocks?.length || 0})
+                    </div>
+                    {(investigationModalOrder.idempotencyLocks?.length || 0) ===
+                    0 ? (
+                      <p className="text-text-secondary italic">
+                        No FinancialIdempotencyLock records found for this
+                        VendorOrder.
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        {investigationModalOrder.idempotencyLocks.map(
+                          (lock, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2 bg-secondary/5 rounded-sm font-mono text-[11px]"
+                            >
+                              <div className="font-bold text-primary">
+                                {lock.key} ({lock.operationType})
+                              </div>
+                              <div className="text-[10px] text-text-secondary">
+                                Status: {lock.status} | Amount:{" "}
+                                {formatPrice(lock.amount || 0)}
+                              </div>
+                            </div>
+                          ),
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-secondary/10">
+                    <div className="font-bold text-primary uppercase tracking-wider mb-1">
+                      External Rail / Razorpay Route Transfers (
+                      {investigationModalOrder.vendorTransfers?.length || 0})
+                    </div>
+                    {(investigationModalOrder.vendorTransfers?.length || 0) ===
+                    0 ? (
+                      <p className="text-text-secondary italic">
+                        No external VendorTransfer records found.
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        {investigationModalOrder.vendorTransfers.map(
+                          (tr, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2 bg-indigo-50/60 rounded-sm font-mono text-[11px]"
+                            >
+                              <div className="font-bold text-indigo-900">
+                                {tr.razorpayTransferId || tr._id} — {tr.status}
+                              </div>
+                              <div className="text-[10px] text-text-secondary">
+                                Amount: {formatPrice(tr.amount || 0)} | Hold
+                                Until:{" "}
+                                {tr.onHoldUntil
+                                  ? new Date(tr.onHoldUntil).toLocaleDateString()
+                                  : "N/A"}
+                              </div>
+                            </div>
+                          ),
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {investigationModalOrder.webhookLogs?.length > 0 && (
+                    <div className="pt-2 border-t border-secondary/10">
+                      <div className="font-bold text-primary uppercase tracking-wider mb-1">
+                        Shiprocket Webhook Logs (
+                        {investigationModalOrder.webhookLogs.length})
+                      </div>
+                      <div className="space-y-1 max-h-24 overflow-y-auto">
+                        {investigationModalOrder.webhookLogs.map((wl, idx) => (
+                          <div
+                            key={idx}
+                            className="text-[10px] font-mono bg-secondary/5 p-1.5 rounded-sm"
+                          >
+                            AWB: {wl.awb} | Status: {wl.currentStatus} |{" "}
+                            {wl.processingStatus} (
+                            {wl.receivedAt
+                              ? new Date(wl.receivedAt).toLocaleString()
+                              : ""}
+                            )
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-secondary/10 flex justify-between items-center text-xs text-text-secondary">
+                <span>
+                  Read-Only Investigation View • No automatic wallet credit or
+                  payout mutation is permitted from this screen.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInvestigationModalOrder(null)}
+                  className="px-4 py-2 bg-primary text-white rounded-sm font-bold uppercase tracking-wider hover:bg-accent hover:text-primary transition-colors"
+                >
+                  Close Investigation
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   };
@@ -5285,6 +7714,11 @@ const AdminDashboard = () => {
               { id: "vendors", icon: Store, label: "Vendors" },
               { id: "approvals", icon: CheckCircle, label: "Approvals" },
               { id: "payouts", icon: DollarSign, label: "Payouts" },
+              {
+                id: "reconciliation",
+                icon: ShieldCheck,
+                label: "Settlement Reconciliation",
+              },
               { id: "returns", icon: RotateCcw, label: "Returns" },
               { id: "refunds", icon: HistoryIcon, label: "Audit Refunds" },
               { id: "b2b", icon: Truck, label: "B2B Portal" },
@@ -5293,7 +7727,7 @@ const AdminDashboard = () => {
                 id: "blogs",
                 icon: FileText,
                 label: "Blogs",
-                path: "/admin/blogs",
+                badge: pendingBlogs.length > 0 ? pendingBlogs.length : null,
               },
               { id: "coupons", icon: TicketPercent, label: "Coupons" },
               { id: "reports", icon: ChartIcon, label: "Analytics" },
@@ -5309,14 +7743,21 @@ const AdminDashboard = () => {
                     ? (window.location.href = item.path)
                     : setActiveTab(item.id)
                 }
-                className={`w-full flex items-center gap-3 px-4 py-3 text-sm font-medium rounded-sm transition-colors
+                className={`w-full flex items-center justify-between px-4 py-3 text-sm font-medium rounded-sm transition-colors
                                     ${activeTab === item.id
                     ? "bg-primary text-surface"
                     : "text-text-secondary hover:bg-secondary/5"
                   }`}
               >
-                <item.icon size={18} />
-                {item.label}
+                <div className="flex items-center gap-3">
+                  <item.icon size={18} />
+                  {item.label}
+                </div>
+                {item.badge && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-white animate-pulse">
+                    {item.badge}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -5358,7 +7799,9 @@ const AdminDashboard = () => {
         {activeTab === "b2b" && renderB2B()}
         {activeTab === "users" && renderUsers()}
         {activeTab === "messages" && renderMessages()}
+        {activeTab === "blogs" && renderBlogs()}
         {activeTab === "payouts" && renderPayouts()}
+        {activeTab === "reconciliation" && renderSettlementReconciliation()}
         {activeTab === "coupons" && renderCoupons()}
         {activeTab === "content" && renderContent()}
         {activeTab === "reports" && renderReports()}

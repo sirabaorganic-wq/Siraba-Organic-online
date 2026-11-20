@@ -18,7 +18,12 @@ const ProductBatch = require("../models/ProductBatch");
 const TraceIdCounter = require("../models/TraceIdCounter");
 const ComplianceAuditLog = require("../models/ComplianceAuditLog");
 const complianceService = require("../services/complianceService");
-const { protect, admin, adminOrVendorOnboarder } = require("../middleware/authMiddleware");
+const {
+  protect,
+  admin,
+  adminOrVendorOnboarder,
+  requireDeliveryOverridePermission,
+} = require("../middleware/authMiddleware");
 const RefundLog = require("../models/RefundLog");
 const { invalidateCache } = require("../config/cache");
 const { streamAgreementPdf } = require("../utils/agreementDownloadHelper");
@@ -208,15 +213,36 @@ router.put("/vendors/:id/status", protect, adminOrVendorOnboarder, async (req, r
           if (!vendor.shiprocketPickup) vendor.shiprocketPickup = {};
 
           if (regResult.success) {
-            vendor.shiprocket_pickup_code = regResult.locationName;
             if (!vendor.pickupAddress) vendor.pickupAddress = {};
-            vendor.pickupAddress.shiprocketLocationName = regResult.locationName;
-            vendor.shiprocketPickup = {
-              status: "registered",
-              locationName: regResult.locationName,
-              registeredAt: new Date(),
-              lastVerifiedAt: new Date()
-            };
+            // Always verify after addpickup to get canonical name and phone_verified status.
+            const verifyRes = await shiprocketService.verifyPickupLocation(regResult.locationName);
+            if (verifyRes.verified) {
+              vendor.shiprocket_pickup_code = verifyRes.locationName;
+              vendor.pickupAddress.shiprocketLocationName = verifyRes.locationName;
+              vendor.shiprocketPickup = {
+                // "pending_phone": location exists in Shiprocket but phone OTP not yet done.
+                // Such orders will show "Pickup address is unverified" in Shiprocket.
+                // Vendor must complete phone verification in Shiprocket Seller Panel.
+                status: verifyRes.isPendingPhone ? "pending_phone" : "registered",
+                locationName: verifyRes.locationName,
+                locationId: verifyRes.locationId ? String(verifyRes.locationId) : undefined,
+                registeredAt: new Date(),
+                lastVerifiedAt: new Date(),
+                phoneVerified: verifyRes.phoneVerified,
+                shiprocketStatus: verifyRes.shiprocketStatus,
+              };
+            } else {
+              // addpickup succeeded but not yet visible — Shiprocket may queue registrations.
+              vendor.shiprocket_pickup_code = regResult.locationName;
+              vendor.pickupAddress.shiprocketLocationName = regResult.locationName;
+              vendor.shiprocketPickup = {
+                status: "pending",
+                locationName: regResult.locationName,
+                registeredAt: new Date(),
+                lastVerifiedAt: new Date(),
+                lastError: "Location registered with Shiprocket but not yet visible in pickup list. Re-verify after a few minutes.",
+              };
+            }
           } else {
             // Check if already registered despite addpickup error
             const verifyRes = await shiprocketService.verifyPickupLocation(regResult.locationName || vendor.pickupAddress.shiprocketLocationName);
@@ -224,10 +250,13 @@ router.put("/vendors/:id/status", protect, adminOrVendorOnboarder, async (req, r
               vendor.shiprocket_pickup_code = verifyRes.locationName;
               vendor.pickupAddress.shiprocketLocationName = verifyRes.locationName;
               vendor.shiprocketPickup = {
-                status: "registered",
+                status: verifyRes.isPendingPhone ? "pending_phone" : "registered",
                 locationName: verifyRes.locationName,
-                locationId: verifyRes.locationId,
-                lastVerifiedAt: new Date()
+                locationId: verifyRes.locationId ? String(verifyRes.locationId) : undefined,
+                registeredAt: vendor.shiprocketPickup?.registeredAt || new Date(),
+                lastVerifiedAt: new Date(),
+                phoneVerified: verifyRes.phoneVerified,
+                shiprocketStatus: verifyRes.shiprocketStatus,
               };
             } else {
               vendor.shiprocketPickup = {
@@ -247,6 +276,7 @@ router.put("/vendors/:id/status", protect, adminOrVendorOnboarder, async (req, r
           };
         }
       }
+
     } else if (status === "subadmin_approved") {
       vendor.subadminApprovedBy = req.user._id;
       vendor.subadminApprovedAt = new Date();
@@ -1137,7 +1167,238 @@ router.get("/vendor-orders", protect, admin, async (req, res) => {
   }
 });
 
-// @desc    Process vendor payout
+// @desc    Exceptional Administrative Delivery Override (Per-VendorOrder, Permission-Controlled)
+// @route   POST /api/admin/vendor-orders/:id/delivery-override
+// @route   PUT /api/admin/vendor-orders/:id/delivery-override
+// @access  Private/Authorized Admin (requireDeliveryOverridePermission)
+const handleAdminDeliveryOverride = async (req, res) => {
+  try {
+    const { executeAdminDeliveryOverride } = require("../services/settlementService");
+    const result = await executeAdminDeliveryOverride(req.params.id, {
+      adminUser: req.user,
+      reason: req.body?.reason,
+      reference: req.body?.reference,
+      ipAddress: req.ip || req.connection?.remoteAddress || "",
+    });
+
+    invalidateCache.orders();
+    invalidateCache.vendors();
+
+    if (req.io) {
+      req.io.emit(`vendor-order-updated-${result.vendorOrder.vendor}`, result.vendorOrder);
+    }
+
+    res.json({
+      message: "Administrative delivery override applied and settlement processed.",
+      vendorOrder: result.vendorOrder,
+      auditEntry: result.auditEntry,
+      settlement: result.settlement,
+    });
+  } catch (error) {
+    const status = error.statusCode || 500;
+    res.status(status).json({
+      message: error.message,
+      code: error.code || "DELIVERY_OVERRIDE_ERROR",
+    });
+  }
+};
+
+router.post(
+  "/vendor-orders/:id/delivery-override",
+  protect,
+  requireDeliveryOverridePermission,
+  handleAdminDeliveryOverride
+);
+router.put(
+  "/vendor-orders/:id/delivery-override",
+  protect,
+  requireDeliveryOverridePermission,
+  handleAdminDeliveryOverride
+);
+
+// @desc    Verify COD remittance for a delivered VendorOrder (PF-02)
+// @route   POST /api/admin/vendor-orders/:id/cod-remittance
+// @route   PUT /api/admin/vendor-orders/:id/cod-remittance
+// @access  Private/Admin
+const handleAdminCodRemittance = async (req, res) => {
+  try {
+    const { verifyCodRemittance } = require("../services/settlementService");
+    const result = await verifyCodRemittance(req.params.id, {
+      remittanceReference:
+        req.body?.remittanceReference ||
+        req.body?.crfId ||
+        req.body?.utr ||
+        req.body?.payoutReference,
+      remittedAmount: req.body?.remittedAmount,
+      remittedAt: req.body?.remittedAt,
+      adminUser: req.user,
+      source: "admin_verified",
+    });
+
+    invalidateCache.orders();
+    invalidateCache.vendors();
+
+    res.json({
+      message: "COD remittance verified and vendor order settlement evaluated.",
+      ...result,
+    });
+  } catch (error) {
+    const code = error.statusCode || 500;
+    res.status(code).json({
+      message: error.message,
+      code: error.code || "COD_REMITTANCE_ERROR",
+    });
+  }
+};
+
+router.post("/vendor-orders/:id/cod-remittance", protect, admin, handleAdminCodRemittance);
+router.put("/vendor-orders/:id/cod-remittance", protect, admin, handleAdminCodRemittance);
+
+// @desc    Release matured return-window held vendor order settlements (PF-03)
+// @route   POST /api/admin/settlements/release-matured-holds
+// @access  Private/Admin
+router.post("/settlements/release-matured-holds", protect, admin, async (req, res) => {
+  try {
+    const { releaseMatureHeldSettlements } = require("../services/settlementService");
+    const result = await releaseMatureHeldSettlements({
+      asOfDate: req.body?.asOfDate ? new Date(req.body.asOfDate) : new Date(),
+    });
+    invalidateCache.vendors();
+    res.json({
+      message: "Matured held settlements processed.",
+      ...result,
+    });
+  } catch (error) {
+    const code = error.statusCode || 500;
+    res.status(code).json({ message: error.message });
+  }
+});
+
+// ================== VENDOR SETTLEMENT RECONCILIATION (READ-ONLY) ==================
+
+// @desc    Search/list vendors for Admin Settlement Reconciliation selector
+// @route   GET /api/admin/settlement-reconciliation/vendors
+// @access  Private/Admin
+router.get("/settlement-reconciliation/vendors", protect, admin, async (req, res) => {
+  try {
+    const {
+      listVendorsForReconciliation,
+    } = require("../services/vendorSettlementReconciliationService");
+    const result = await listVendorsForReconciliation({
+      search: req.query.search || "",
+      page: req.query.page || 1,
+      limit: req.query.limit || 20,
+    });
+    res.json(result);
+  } catch (error) {
+    const code = error.statusCode || 500;
+    res.status(code).json({ message: error.message });
+  }
+});
+
+// @desc    Export Vendor Settlement Reconciliation CSV report (Strictly Read-Only)
+// @route   GET /api/admin/settlement-reconciliation/vendors/:vendorId/export
+// @access  Private/Admin
+router.get(
+  "/settlement-reconciliation/vendors/:vendorId/export",
+  protect,
+  admin,
+  async (req, res) => {
+    try {
+      const {
+        exportVendorSettlementReconciliationCsv,
+      } = require("../services/vendorSettlementReconciliationService");
+      const { csv, filename } = await exportVendorSettlementReconciliationCsv(
+        req.params.vendorId,
+        {
+          startDate: req.query.startDate || null,
+          endDate: req.query.endDate || null,
+          orderIdSearch: req.query.orderIdSearch || req.query.search || "",
+          settlementStatus: req.query.settlementStatus || "",
+          fulfillmentStatus: req.query.fulfillmentStatus || "delivered",
+          paymentMethod: req.query.paymentMethod || "",
+          classificationFilter: req.query.classification || "",
+          onlyMissingEarnings:
+            req.query.onlyMissingEarnings === "true" ||
+            req.query.onlyMissingEarnings === true,
+          sortBy: req.query.sortBy || "deliveredAt",
+          sortOrder: req.query.sortOrder || "desc",
+        }
+      );
+
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      return res.status(200).send(csv);
+    } catch (error) {
+      const code = error.statusCode || 500;
+      res.status(code).json({ message: error.message });
+    }
+  }
+);
+
+// @desc    Get historical delivered orders & missing settlement reconciliation for a vendor (Strictly Read-Only)
+// @route   GET /api/admin/settlement-reconciliation/vendors/:vendorId
+// @access  Private/Admin
+router.get(
+  "/settlement-reconciliation/vendors/:vendorId",
+  protect,
+  admin,
+  async (req, res) => {
+    try {
+      const {
+        getVendorSettlementReconciliation,
+      } = require("../services/vendorSettlementReconciliationService");
+      const report = await getVendorSettlementReconciliation(
+        req.params.vendorId,
+        {
+          startDate: req.query.startDate || null,
+          endDate: req.query.endDate || null,
+          orderIdSearch: req.query.orderIdSearch || req.query.search || "",
+          settlementStatus: req.query.settlementStatus || "",
+          fulfillmentStatus: req.query.fulfillmentStatus || "delivered",
+          paymentMethod: req.query.paymentMethod || "",
+          classificationFilter: req.query.classification || "",
+          onlyMissingEarnings:
+            req.query.onlyMissingEarnings === "true" ||
+            req.query.onlyMissingEarnings === true,
+          sortBy: req.query.sortBy || "deliveredAt",
+          sortOrder: req.query.sortOrder || "desc",
+          page: req.query.page || 1,
+          limit: req.query.limit || 25,
+        }
+      );
+      res.json(report);
+    } catch (error) {
+      const code = error.statusCode || 500;
+      res.status(code).json({ message: error.message });
+    }
+  }
+);
+
+// @desc    Inspect a single VendorOrder in full forensic detail for Missing Settlement Investigation (Strictly Read-Only)
+// @route   GET /api/admin/settlement-reconciliation/vendor-orders/:vendorOrderId
+// @access  Private/Admin
+router.get(
+  "/settlement-reconciliation/vendor-orders/:vendorOrderId",
+  protect,
+  admin,
+  async (req, res) => {
+    try {
+      const {
+        getVendorOrderReconciliationDetail,
+      } = require("../services/vendorSettlementReconciliationService");
+      const detail = await getVendorOrderReconciliationDetail(
+        req.params.vendorOrderId
+      );
+      res.json(detail);
+    } catch (error) {
+      const code = error.statusCode || 500;
+      res.status(code).json({ message: error.message });
+    }
+  }
+);
+
+// @desc    Process vendor payout (Order-level bank disbursement tracking)
 // @route   PUT /api/admin/vendor-orders/:id/payout
 // @access  Private/Admin
 router.put("/vendor-orders/:id/payout", protect, admin, async (req, res) => {
@@ -1149,16 +1410,47 @@ router.put("/vendor-orders/:id/payout", protect, admin, async (req, res) => {
       return res.status(404).json({ message: "Order not found" });
     }
 
-    order.payoutStatus = payoutStatus;
-    if (payoutStatus === "completed") {
-      order.payoutDate = new Date();
-      order.payoutReference = payoutReference;
+    if (payoutStatus === "completed" || payoutStatus === "paid") {
+      if ((order.fulfillmentStatus || order.status) !== "delivered") {
+        return res.status(400).json({
+          message: "Cannot mark payout completed for an undelivered vendor order.",
+        });
+      }
+      const refTrimmed = String(payoutReference || "").trim();
+      if (!/^[A-Za-z0-9\-_/]{6,64}$/.test(refTrimmed)) {
+        return res.status(400).json({
+          message:
+            "A valid bank UTR / disbursement reference (6-64 alphanumeric characters) is required to mark a payout completed.",
+          code: "PAYOUT_UTR_REQUIRED",
+        });
+      }
+      const { settleVendorOrderDelivery } = require("../services/settlementService");
+      const settlementResult = await settleVendorOrderDelivery(order._id, {
+        source: "admin_manual",
+      });
+      if (
+        settlementResult.settlementStatus !== "settled" &&
+        order.settlementStatus !== "settled"
+      ) {
+        return res.status(400).json({
+          message: `Cannot mark payout completed while vendor order settlementStatus is '${settlementResult.settlementStatus || order.settlementStatus}' (${settlementResult.reason || "ineligible"}).`,
+          code: "ORDER_NOT_SETTLED",
+        });
+      }
     }
 
-    await order.save();
-    res.json(order);
+    const refreshed = await VendorOrder.findById(req.params.id);
+    refreshed.payoutStatus = payoutStatus;
+    if (payoutStatus === "completed" || payoutStatus === "paid") {
+      refreshed.payoutDate = new Date();
+      refreshed.payoutReference = String(payoutReference).trim();
+    }
+
+    await refreshed.save();
+    res.json(refreshed);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    const code = error.statusCode || 500;
+    res.status(code).json({ message: error.message });
   }
 });
 
@@ -1267,36 +1559,122 @@ router.put("/vendor-products/:productId", protect, admin, async (req, res) => {
 
 // ================== PAYOUT MANAGEMENT ==================
 
-// @desc    Get all pending payouts
+// @desc    Get vendor payouts for Admin Payout Management dashboard
 // @route   GET /api/admin/payouts
 // @access  Private/Admin
 router.get("/payouts", protect, admin, async (req, res) => {
   try {
+    const statusFilter = String(req.query.status || "all").trim().toLowerCase();
+    const allowedStatuses = [
+      "requested",
+      "under_review",
+      "approved",
+      "processing",
+      "completed",
+      "rejected",
+      "failed",
+      "frozen",
+      "pending",
+    ];
+
+    let matchStatuses = allowedStatuses;
+    if (statusFilter === "active") {
+      matchStatuses = [
+        "requested",
+        "under_review",
+        "approved",
+        "processing",
+        "frozen",
+        "pending",
+      ];
+    } else if (statusFilter !== "all" && allowedStatuses.includes(statusFilter)) {
+      matchStatuses =
+        statusFilter === "requested" ? ["requested", "pending"] : [statusFilter];
+    }
+
     const vendors = await Vendor.find({
       "wallet.transactions": {
-        $elemMatch: { type: "payout", status: "pending" },
+        $elemMatch: { type: "payout", status: { $in: matchStatuses } },
       },
-    }).select("businessName bankDetails wallet.transactions email");
+    }).select("businessName bankDetails wallet email");
 
     const payouts = [];
     vendors.forEach((vendor) => {
-      vendor.wallet.transactions.forEach((txn) => {
-        if (txn.type === "payout" && txn.status === "pending") {
+      const rawAcc = String(vendor.bankDetails?.accountNumber || "");
+      const maskedAcc =
+        rawAcc.length > 4
+          ? `${"*".repeat(Math.max(4, rawAcc.length - 4))}${rawAcc.slice(-4)}`
+          : rawAcc;
+      const previousCompletedCount = (vendor.wallet?.transactions || []).filter(
+        (t) => t.type === "payout" && t.status === "completed"
+      ).length;
+
+      (vendor.wallet?.transactions || []).forEach((txn) => {
+        if (txn.type === "payout" && matchStatuses.includes(txn.status)) {
+          const normalizedStatus =
+            txn.status === "pending" ? "requested" : txn.status;
           payouts.push({
             _id: txn._id,
             vendorId: vendor._id,
             businessName: vendor.businessName,
             email: vendor.email,
-            amount: Math.abs(txn.amount),
+            amount: Math.abs(Number(txn.amount) || 0),
+            requestedAmount:
+              txn.requestedAmount || Math.abs(Number(txn.amount) || 0),
+            availableBalanceAtRequest:
+              txn.availableBalanceAtRequest ?? null,
+            reservedAmount:
+              txn.reservedAmount ?? Math.abs(Number(txn.amount) || 0),
+            reservationReleased: Boolean(txn.reservationReleased),
+            currentAvailableBalance: Number(vendor.wallet?.balance) || 0,
+            currentReservedBalance: Number(vendor.wallet?.reservedBalance) || 0,
+            totalEarnings: Number(vendor.wallet?.totalEarnings) || 0,
+            totalPayouts: Number(vendor.wallet?.totalPayouts) || 0,
+            reconciliationDebt: Number(vendor.wallet?.reconciliationDebt) || 0,
+            payoutsFrozen: Boolean(vendor.wallet?.payoutsFrozen),
+            payoutsFrozenReason: vendor.wallet?.payoutsFrozenReason || "",
+            previousCompletedCount,
             date: txn.createdAt,
-            bankDetails: vendor.bankDetails,
+            status: normalizedStatus,
+            rawStatus: txn.status,
+            payoutReference: txn.payoutReference || "",
+            paymentMethod: txn.paymentMethod || "",
+            disbursementProof: txn.disbursementProof || "",
+            rejectionReason: txn.rejectionReason || "",
+            failureReason: txn.failureReason || "",
+            reviewedBy: txn.reviewedBy || null,
+            reviewedAt: txn.reviewedAt || null,
+            approvedBy: txn.approvedBy || null,
+            approvedAt: txn.approvedAt || null,
+            processingBy: txn.processingBy || null,
+            processingAt: txn.processingAt || null,
+            disbursedBy: txn.disbursedBy || null,
+            disbursedAt: txn.disbursedAt || null,
+            rejectedBy: txn.rejectedBy || null,
+            rejectedAt: txn.rejectedAt || null,
+            failedBy: txn.failedBy || null,
+            failedAt: txn.failedAt || null,
+            bankDetails: txn.bankDetailsSnapshot?.accountNumberMasked
+              ? {
+                  ...vendor.bankDetails?.toObject?.(),
+                  ...txn.bankDetailsSnapshot,
+                  accountNumberMasked:
+                    txn.bankDetailsSnapshot.accountNumberMasked || maskedAcc,
+                }
+              : {
+                  ...(vendor.bankDetails?.toObject
+                    ? vendor.bankDetails.toObject()
+                    : vendor.bankDetails || {}),
+                  accountNumberMasked: maskedAcc,
+                },
+            auditTrail: txn.auditTrail || [],
           });
         }
       });
     });
 
-    // Sort by date (oldest first)
-    payouts.sort((a, b) => new Date(a.date) - new Date(b.date));
+    // Sort by date (newest first)
+    payouts.sort((a, b) => new Date(b.date) - new Date(a.date));
 
     res.json(payouts);
   } catch (error) {
@@ -1304,96 +1682,120 @@ router.get("/payouts", protect, admin, async (req, res) => {
   }
 });
 
-// @desc    Approve/Reject payout
+// @desc    Transition vendor payout status through controlled Admin state machine
 // @route   PUT /api/admin/payouts/:vendorId/:transactionId
+// @route   POST /api/admin/payouts/:vendorId/:transactionId/transition
 // @access  Private/Admin
+const handleAdminPayoutTransition = async (req, res) => {
+  try {
+    const {
+      status,
+      note,
+      reason,
+      payoutReference,
+      paymentMethod,
+      disbursementProof,
+    } = req.body;
+    const { transitionAdminPayout } = require("../services/settlementService");
+
+    const result = await transitionAdminPayout(
+      req.params.vendorId,
+      req.params.transactionId,
+      {
+        status,
+        note,
+        reason,
+        payoutReference,
+        paymentMethod,
+        disbursementProof,
+        adminUser: req.user,
+        adminUserId: req.user?._id,
+      }
+    );
+
+    const Notification = require("../models/Notification");
+    if (result.resolvedStatus === "under_review") {
+      await Notification.create({
+        recipient: result.vendor._id,
+        recipientModel: "Vendor",
+        type: "info",
+        title: "Payout Request Under Review",
+        message: `Your payout request of ₹${result.payoutAmount} is now under review by the Siraba Organic Admin team.`,
+      });
+    } else if (result.resolvedStatus === "approved") {
+      await Notification.create({
+        recipient: result.vendor._id,
+        recipientModel: "Vendor",
+        type: "info",
+        title: "Payout Request Approved for Disbursement",
+        message: `Your payout request of ₹${result.payoutAmount} has been approved by Admin and is queued for bank transfer. Note: Approval means the request passed verification; funds will be marked completed once the bank transfer UTR is recorded.`,
+      });
+    } else if (result.resolvedStatus === "processing") {
+      await Notification.create({
+        recipient: result.vendor._id,
+        recipientModel: "Vendor",
+        type: "info",
+        title: "Payout Bank Transfer Initiated",
+        message: `Bank disbursement for your payout request of ₹${result.payoutAmount} is currently being processed.`,
+      });
+    } else if (result.resolvedStatus === "completed") {
+      await Notification.create({
+        recipient: result.vendor._id,
+        recipientModel: "Vendor",
+        type: "success",
+        title: "Payout Disbursed",
+        message: `Your payout of ₹${result.payoutAmount} has been disbursed to your bank account (Ref/UTR: ${result.payoutReference}).`,
+      });
+    } else if (result.resolvedStatus === "rejected") {
+      const rejectReason = reason || note || "";
+      await Notification.create({
+        recipient: result.vendor._id,
+        recipientModel: "Vendor",
+        type: "warning",
+        title: "Payout Request Rejected",
+        message: `Your payout request of ₹${result.payoutAmount} was rejected.${rejectReason ? ` Reason: ${rejectReason}` : ""} The reserved amount has been returned to your available wallet balance.`,
+      });
+    } else if (result.resolvedStatus === "failed") {
+      const failReason = reason || note || "";
+      await Notification.create({
+        recipient: result.vendor._id,
+        recipientModel: "Vendor",
+        type: "warning",
+        title: "Payout Transfer Failed",
+        message: `Bank transfer for your payout request of ₹${result.payoutAmount} failed.${failReason ? ` Reason: ${failReason}` : ""} The reserved amount has been returned to your available wallet balance.`,
+      });
+    }
+
+    invalidateCache.vendors();
+
+    res.json({
+      message: `Payout transitioned from '${result.previousStatus}' to '${result.resolvedStatus}' successfully`,
+      previousStatus: result.previousStatus,
+      resolvedStatus: result.resolvedStatus,
+      payoutReference: result.payoutReference,
+      transaction: result.transaction,
+    });
+  } catch (error) {
+    console.error("Payout update error:", error);
+    const code = error.statusCode || 500;
+    res.status(code).json({
+      message: error.message,
+      code: error.code || "PAYOUT_TRANSITION_ERROR",
+    });
+  }
+};
+
 router.put(
   "/payouts/:vendorId/:transactionId",
   protect,
   admin,
-  async (req, res) => {
-    try {
-      const { status, note } = req.body; // status: 'completed' or 'rejected'
-      const vendor = await Vendor.findById(req.params.vendorId);
-
-      if (!vendor) {
-        return res.status(404).json({ message: "Vendor not found" });
-      }
-
-      const transaction = vendor.wallet.transactions.id(
-        req.params.transactionId,
-      );
-
-      if (!transaction) {
-        return res.status(404).json({ message: "Transaction not found" });
-      }
-
-      if (transaction.type !== "payout") {
-        return res
-          .status(400)
-          .json({ message: "This is not a payout transaction" });
-      }
-
-      if (transaction.status !== "pending") {
-        return res
-          .status(400)
-          .json({ message: `Transaction is already ${transaction.status}` });
-      }
-
-      const payoutAmount = Math.abs(transaction.amount);
-
-      if (status === "completed") {
-        // Approve the payout
-        transaction.status = "completed";
-        if (note) transaction.description += ` | Admin Note: ${note}`;
-        vendor.wallet.lastPayoutDate = new Date();
-
-        // Create notification
-        const Notification = require("../models/Notification");
-        await Notification.create({
-          recipient: vendor._id,
-          recipientModel: "Vendor",
-          type: "success",
-          title: "Payout Approved",
-          message: `Your payout of ₹${payoutAmount} has been approved and will be transferred to your bank account within 3-5 business days.`,
-        });
-      } else if (status === "rejected" || status === "failed") {
-        // Reject the payout and refund
-        transaction.status = "failed"; // Must use 'failed' to match schema enum
-        if (note) transaction.description += ` | Admin Note: ${note}`;
-
-        vendor.wallet.balance += payoutAmount;
-        vendor.wallet.totalPayouts -= payoutAmount;
-
-        // Add refund transaction
-        vendor.wallet.transactions.push({
-          type: "adjustment",
-          amount: payoutAmount,
-          description: `Refund for rejected payout #${req.params.transactionId.slice(-6)}${note ? ` - ${note}` : ""}`,
-          status: "completed",
-          balanceAfter: vendor.wallet.balance,
-        });
-
-        // Create notification
-        const Notification = require("../models/Notification");
-        await Notification.create({
-          recipient: vendor._id,
-          recipientModel: "Vendor",
-          type: "warning",
-          title: "Payout Rejected",
-          message: `Your payout request of ₹${payoutAmount} has been rejected.${note ? ` Reason: ${note}` : ""} The amount has been refunded to your wallet.`,
-        });
-      } else {
-        return res.status(400).json({ message: "Invalid status value" });
-      }
-
-      await vendor.save();
-      res.json({ message: "Payout updated successfully", transaction });
-    } catch (error) {
-      console.error("Payout update error:", error);
-      res.status(500).json({ message: error.message });
-    }
-  },
+  handleAdminPayoutTransition
+);
+router.post(
+  "/payouts/:vendorId/:transactionId/transition",
+  protect,
+  admin,
+  handleAdminPayoutTransition
 );
 
 // ================== RETURNS MANAGEMENT ==================
@@ -1547,82 +1949,17 @@ router.put("/returns/:id", protect, admin, async (req, res) => {
         await user.save();
       }
 
-      // 2. Debit the Vendor
-      const vendor = await Vendor.findById(vendorOrder.vendor);
-      if (vendor) {
-        if (!vendor.wallet) {
-          vendor.wallet = {
-            balance: 0,
-            pendingBalance: 0,
-            totalEarnings: 0,
-            totalCommissionPaid: 0,
-            totalPayouts: 0,
-            transactions: [],
-          };
-        }
+      // 2. Debit the Vendor via Centralized Settlement Service
+      const { reverseVendorOrderSettlement } = require("../services/settlementService");
+      await reverseVendorOrderSettlement(vendorOrder._id, {
+        reason: "admin_return_refund",
+        source: "admin_return",
+        newFulfillmentStatus: "returned",
+        newReturnStatus: normalizedStatus,
+        recordPendingTransaction: true,
+      });
 
-        const deductionAmount =
-          vendorOrder.netAmount ||
-          vendorOrder.subtotal - vendorOrder.commission;
-
-        if (vendorOrder.payoutStatus === "completed") {
-          // Money was already added to available balance
-          vendor.wallet.balance = Math.max(
-            0,
-            (vendor.wallet.balance || 0) - deductionAmount,
-          );
-          vendor.wallet.totalEarnings = Math.max(
-            0,
-            (vendor.wallet.totalEarnings || 0) - deductionAmount,
-          );
-          vendor.wallet.totalCommissionPaid = Math.max(
-            0,
-            (vendor.wallet.totalCommissionPaid || 0) - vendorOrder.commission,
-          );
-
-          vendor.wallet.transactions.push({
-            type: "refund_debit",
-            amount: deductionAmount,
-            description: `Refund Deduction for Order #${vendorOrder._id.toString().slice(-8)} (Admin)`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter: vendor.wallet.balance,
-          });
-        } else {
-          // Money matches pending
-          vendor.wallet.pendingBalance = Math.max(
-            0,
-            (vendor.wallet.pendingBalance || 0) - deductionAmount,
-          );
-
-          vendor.wallet.transactions.push({
-            type: "pending_cancelled",
-            amount: deductionAmount,
-            description: `Pending Order #${vendorOrder._id.toString().slice(-8)} refunded (Admin)`,
-            orderId: vendorOrder._id,
-            status: "completed",
-            balanceAfter: vendor.wallet.balance,
-          });
-        }
-
-        // Update metrics
-        vendor.metrics = vendor.metrics || {};
-        vendor.metrics.refundedOrders =
-          (vendor.metrics.refundedOrders || 0) + 1;
-        // Deduct revenue and commission from metrics
-        vendor.metrics.totalRevenue = Math.max(
-          0,
-          (vendor.metrics.totalRevenue || 0) - vendorOrder.subtotal,
-        );
-        vendor.metrics.totalCommission = Math.max(
-          0,
-          (vendor.metrics.totalCommission || 0) - vendorOrder.commission,
-        );
-
-        await vendor.save();
-      }
-
-      // Update vendorOrder payout status
+      vendorOrder.settlementStatus = "reversed";
       vendorOrder.payoutStatus = "refunded";
     }
 
@@ -1636,6 +1973,7 @@ router.put("/returns/:id", protect, admin, async (req, res) => {
       normalizedStatus === "Completed"
     ) {
       vendorOrder.status = "returned";
+      vendorOrder.fulfillmentStatus = "returned";
     }
 
     await vendorOrder.save();

@@ -192,8 +192,10 @@ async function handlePaymentCaptured(data) {
 
     // Unnecessary to process if already captured by frontend
     if (payment.status === 'captured') {
-        const { enqueueTransfer } = require('../jobs/transferQueue');
-        if (enqueueTransfer) { await enqueueTransfer(payment._id); }
+        if (process.env.ENABLE_RAZORPAY_ROUTE_TRANSFERS === 'true') {
+            const { enqueueTransfer } = require('../jobs/transferQueue');
+            if (enqueueTransfer) { await enqueueTransfer(payment._id); }
+        }
         return;
     }
 
@@ -218,12 +220,15 @@ async function handlePaymentCaptured(data) {
         order.status = 'Pending Vendor Approval';
         await order.save();
 
-        // Enqueue SHIPROCKET integration
+        // Enqueue SHIPROCKET integration & activate pending earnings (PF-10)
         const { enqueueShipment } = require('../jobs/shiprocketQueue');
+        const { activateVendorOrderAfterPaymentCapture } = require('../services/settlementService');
         const vendorOrders = await VendorOrder.find({ order: order._id });
         for (const vo of vendorOrders) {
             vo.status = 'pending';
             await vo.save();
+            try { await activateVendorOrderAfterPaymentCapture(vo._id); }
+            catch(ignored) {}
             try { await enqueueShipment(vo._id, order._id, vo.vendor); } 
             catch(ignored) {}
 
@@ -253,10 +258,12 @@ async function handlePaymentCaptured(data) {
         }
     }
 
-    // Enqueue Vendor Transfers (Razorpay Route)
-    const { enqueueTransfer } = require('../jobs/transferQueue');
-    if (enqueueTransfer) {
-        await enqueueTransfer(payment._id);
+    // Enqueue Vendor Transfers (Razorpay Route) ONLY when explicitly enabled
+    if (process.env.ENABLE_RAZORPAY_ROUTE_TRANSFERS === 'true') {
+        const { enqueueTransfer } = require('../jobs/transferQueue');
+        if (enqueueTransfer) {
+            await enqueueTransfer(payment._id);
+        }
     }
 }
 

@@ -483,7 +483,7 @@ async function getOrCreateCustomerInvoice(orderId, vendorOrderId = null) {
       },
       taxSnapshot: {
         gstEnabled: gstSettings.gst_enabled !== false,
-        gstPercentage: gstSettings.default_gst_percentage || 18,
+        gstPercentage: CUSTOMER_PRODUCT_GST_RATE,
         taxPrice,
         isInterState,
         supplierState,
@@ -668,7 +668,7 @@ async function getOrCreateVendorInvoice(vendorOrderId, vendorId = null) {
       },
       taxSnapshot: {
         gstEnabled: gstSettings.gst_enabled !== false,
-        gstPercentage: gstSettings.default_gst_percentage || 18,
+        gstPercentage: CUSTOMER_PRODUCT_GST_RATE,
         taxPrice: tax,
         isInterState: vIsInterState,
         supplierState: vSupplierState,
@@ -900,7 +900,11 @@ async function createCreditNote({
     await generateNextInvoiceNumber("CREDIT_NOTE", new Date());
 
   const isInterState = originalInvoice.taxSnapshot?.isInterState ?? false;
-  const creditGstRate = CUSTOMER_PRODUCT_GST_RATE;
+  // Scenario 8: Refunds and credit notes preserve original order's persisted tax rate
+  const creditGstRate =
+    originalInvoice.taxSnapshot && typeof originalInvoice.taxSnapshot.gstPercentage === "number"
+      ? originalInvoice.taxSnapshot.gstPercentage
+      : CUSTOMER_PRODUCT_GST_RATE;
 
   let totalReversedTaxable = 0;
   let totalReversedTax = 0;
@@ -921,10 +925,11 @@ async function createCreditNote({
     const itemHsn = (origItem ? (origItem.hsnCode || origItem.hsn) : (item.hsnCode || item.hsn)) || "";
     const itemSku = origItem?.sku || item.sku || "";
     const lineTotal = item.amount !== undefined ? item.amount : (refundAmount / (rawItems.length || 1));
+    const itemGstRate = origItem && typeof origItem.taxRate === "number" ? origItem.taxRate : creditGstRate;
 
-    // Under GST law, refund amount is gross credit; derive reversed taxable amount and 18% GST
-    const taxableAmount = Math.round((lineTotal / (1 + creditGstRate / 100)) * 100) / 100;
-    const lineTax = calculateLineItemTax({ taxableAmount, gstRate: creditGstRate, isInterState });
+    // Under GST law, refund amount is gross credit; derive reversed taxable amount and persisted GST rate
+    const taxableAmount = Math.round((lineTotal / (1 + itemGstRate / 100)) * 100) / 100;
+    const lineTax = calculateLineItemTax({ taxableAmount, gstRate: itemGstRate, isInterState });
 
     totalReversedTaxable += taxableAmount;
     totalReversedTax += lineTax.totalTax;

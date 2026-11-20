@@ -15,7 +15,7 @@ const getBlogs = async (req, res) => {
             query.tags = { $in: [tag] };
         }
 
-        const blogs = await BlogPost.find(query).sort({ createdAt: -1 });
+        const blogs = await BlogPost.find(query).select('-content').sort({ createdAt: -1 });
         res.json(blogs);
     } catch (error) {
         res.status(500).json({ message: 'Server Error', error: error.message });
@@ -31,7 +31,7 @@ const getAdminBlogs = async (req, res) => {
         if (req.user && req.user.role === 'blog_creator' && !req.user.isAdmin) {
             query.authorId = req.user._id;
         }
-        const blogs = await BlogPost.find(query).sort({ createdAt: -1 });
+        const blogs = await BlogPost.find(query).select('-content').sort({ createdAt: -1 });
         res.json(blogs);
     } catch (error) {
         res.status(500).json({ message: 'Server Error', error: error.message });

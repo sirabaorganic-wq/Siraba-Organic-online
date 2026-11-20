@@ -18,10 +18,13 @@ const transferQueue = new Queue('vendor-transfers', { connection });
 
 /**
  * Enqueue standard split payment transfers for a captured Razorpay order.
+ * Guarded by ENABLE_RAZORPAY_ROUTE_TRANSFERS=true to prevent double payment alongside wallet settlement.
  * @param {ObjectId} paymentId
  */
 const enqueueTransfer = async (paymentId) => {
-    // Only process if Razorpay connection is available & enabled in logic
+    if (process.env.ENABLE_RAZORPAY_ROUTE_TRANSFERS !== 'true') {
+        return { skipped: true, reason: 'razorpay_route_disabled_using_wallet_settlement' };
+    }
     await transferQueue.add('process-transfer', { paymentId }, {
         attempts: 3,
         backoff: {
@@ -32,6 +35,9 @@ const enqueueTransfer = async (paymentId) => {
 };
 
 const transferWorker = new Worker('vendor-transfers', async (job) => {
+    if (process.env.ENABLE_RAZORPAY_ROUTE_TRANSFERS !== 'true') {
+        return { skipped: true, reason: 'razorpay_route_disabled_using_wallet_settlement' };
+    }
     const { paymentId } = job.data;
     
     // 1. Fetch Payment Data
@@ -58,18 +64,24 @@ const transferWorker = new Worker('vendor-transfers', async (job) => {
             continue; // Fallback to wallet system or manual admin action
         }
 
+        // Require delivery confirmation and unsettled status before Route transfer
+        if (vo.status !== 'delivered' || vo.settlementStatus === 'settled' || vo.payoutStatus === 'completed') {
+            continue;
+        }
+
         // Check if we already created a transfer for this vendor order
         const existingTransfers = await VendorTransfer.find({ vendor_order_id: vo._id });
         if (existingTransfers.length > 0) continue; // Already processed or queued
 
-        // Calculate commission
-        // Use Platform Commission default if vendor specific is missing
+        // Calculate commission using authoritative VendorOrder subtotal (fixes undefined vo.totalAmount)
         const platformCommission = Number(process.env.PLATFORM_COMMISSION_RATE) || 10;
-        const commissionRate = vendor.commissionRate !== undefined ? vendor.commissionRate : platformCommission;
-        
-        const grossAmount = vo.totalAmount; // IN INR
-        const commissionAmount = (grossAmount * commissionRate) / 100;
-        const netVendorAmount = grossAmount - commissionAmount;
+        const commissionRate = vo.commissionRateAtOrder !== undefined
+            ? vo.commissionRateAtOrder
+            : (vendor.commissionRate !== undefined ? vendor.commissionRate : platformCommission);
+
+        const grossAmount = Number(vo.subtotal) || 0; // IN INR
+        const commissionAmount = vo.commission !== undefined ? Number(vo.commission) : (grossAmount * commissionRate) / 100;
+        const netVendorAmount = vo.netAmount !== undefined ? Number(vo.netAmount) : (grossAmount - commissionAmount);
 
         transfersPayload.push({
             account: vendor.razorpay_linked_account_id,

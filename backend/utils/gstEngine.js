@@ -5,7 +5,7 @@
  * ============================================================================
  *
  * Implements authoritative Indian GST rules:
- * 1. Product/Category rate resolution (0%, 5%, 12%, 18%, 28%)
+ * 1. Product/Category rate resolution (0%, 5%, 12%, 18%)
  * 2. Supply Jurisdiction: Intra-State (CGST + SGST) vs Inter-State (IGST)
  * 3. Exact line-item calculation and decimal precision without floating-point drift
  * 4. Symmetric discount allocation and statutory tax reconciliation
@@ -153,6 +153,7 @@ function determineJurisdiction(supplierState, customerState) {
 // PHASE D: CENTRALIZED GST CONFIGURATION FOR CUSTOMER PRODUCT SALES
 // ============================================================================
 const CUSTOMER_PRODUCT_GST_RATE = 18; // Flat 18% GST per client business instruction
+const GST_RATE_DECIMAL = 0.18;
 const CUSTOMER_PRODUCT_GST_RATIO = 0.18;
 
 /**
@@ -364,13 +365,37 @@ function calculateOrderTaxBreakdown({
   };
 }
 
+/**
+ * Calculate GST-inclusive price breakdown.
+ * For gross amounts where GST is already included.
+ * E.g. For grossAmount ₹399 @ 18%: taxableAmount ≈ ₹338.14, gstAmount ≈ ₹60.86.
+ *
+ * @param {number} grossAmount Total price including GST
+ * @param {number} [gstRate=CUSTOMER_PRODUCT_GST_RATE] GST percentage
+ * @returns {{ grossAmount: number, taxableAmount: number, gstAmount: number, gstRate: number }}
+ */
+function calculateInclusiveTax(grossAmount, gstRate = CUSTOMER_PRODUCT_GST_RATE) {
+  const safeGross = Math.max(0, Math.round(Number(grossAmount || 0) * 100) / 100);
+  const rateDecimal = Math.max(0, Number(gstRate || 0)) / 100;
+  const taxableAmount = Math.round((safeGross / (1 + rateDecimal)) * 100) / 100;
+  const gstAmount = Math.round((safeGross - taxableAmount) * 100) / 100;
+  return {
+    grossAmount: safeGross,
+    taxableAmount,
+    gstAmount,
+    gstRate,
+  };
+}
+
 module.exports = {
   CUSTOMER_PRODUCT_GST_RATE,
+  GST_RATE_DECIMAL,
   CUSTOMER_PRODUCT_GST_RATIO,
   normalizeState,
   getStateCode,
   determineJurisdiction,
   resolveProductTaxRate,
   calculateLineItemTax,
+  calculateInclusiveTax,
   calculateOrderTaxBreakdown,
 };

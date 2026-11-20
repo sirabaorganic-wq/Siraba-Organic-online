@@ -1260,9 +1260,11 @@ const OrdersContent = ({ orders, fetchOrders, updateOrderStatus }) => {
                   <option value="confirmed">Confirmed</option>
                   <option value="processing">Processing</option>
                   <option value="shipped">Shipped</option>
-                  <option value="delivered">Delivered</option>
                   <option value="cancelled">Cancelled</option>
                 </select>
+                <p className="text-xs text-text-secondary mt-1.5 font-light">
+                  Delivery confirmation is synchronized automatically via Shiprocket tracking webhooks.
+                </p>
               </div>
               {updateData.status === "shipped" && (
                 <>
@@ -3711,9 +3713,77 @@ const WalletContent = ({
     return <div className="text-center py-12">Loading wallet...</div>;
   }
 
+  const activePayoutRequests = (walletData?.payoutRequests || []).filter((p) =>
+    [
+      "requested",
+      "pending",
+      "under_review",
+      "approved",
+      "processing",
+      "frozen",
+    ].includes(p.status),
+  );
+  const hasActivePayoutRequest = activePayoutRequests.length > 0;
+  const isFrozen = Boolean(walletData?.payoutsFrozen);
+  const canRequestPayout =
+    (walletData?.balance || 0) >= 500 && !hasActivePayoutRequest && !isFrozen;
+
+  const getPayoutStatusBadge = (status) => {
+    const norm = status === "pending" ? "requested" : status;
+    const styles = {
+      requested: "bg-amber-100 text-amber-800",
+      under_review: "bg-blue-100 text-blue-800",
+      approved: "bg-indigo-100 text-indigo-800",
+      processing: "bg-purple-100 text-purple-800",
+      completed: "bg-green-100 text-green-800",
+      rejected: "bg-red-100 text-red-800",
+      failed: "bg-rose-100 text-rose-800",
+      frozen: "bg-orange-100 text-orange-900",
+    };
+    return (
+      <span
+        className={`px-2 py-0.5 rounded-sm text-[10px] font-bold uppercase tracking-wider ${
+          styles[norm] || "bg-gray-100 text-gray-700"
+        }`}
+      >
+        {norm?.replace("_", " ")}
+      </span>
+    );
+  };
+
   return (
     <div className="space-y-6">
-      {/* Wallet Overview */}
+      {/* Mandatory Admin-Controlled Payout Policy Banner */}
+      <div className="bg-amber-50 border border-amber-200 rounded-sm p-4 flex items-start gap-3">
+        <div className="p-1.5 bg-amber-100 rounded-sm text-amber-800 shrink-0 mt-0.5">
+          <Clock className="w-4 h-4" />
+        </div>
+        <div>
+          <p className="text-sm font-medium text-amber-900">
+            All payout requests are subject to Admin review and approval. Funds are disbursed only after verification by the Siraba Organic Admin team.
+          </p>
+          <p className="text-xs text-amber-800 mt-1 font-light">
+            Submitting a payout request reserves the amount from your available balance. No bank transfer occurs until Admin verifies the request and records the bank disbursement UTR.
+          </p>
+        </div>
+      </div>
+
+      {/* Reconciliation / Freeze Alert if applicable */}
+      {(isFrozen || (walletData?.reconciliationDebt || 0) > 0) && (
+        <div className="bg-red-50 border border-red-200 rounded-sm p-4">
+          <p className="text-sm font-bold text-red-800">
+            Payout Requests Temporarily Paused — Admin Reconciliation Required
+          </p>
+          <p className="text-xs text-red-700 mt-1">
+            {walletData?.payoutsFrozenReason ||
+              "A post-settlement order return or reversal exceeded your unreserved balance."}{" "}
+            Reconciliation Balance: ₹
+            {(walletData?.reconciliationDebt || 0).toLocaleString()}
+          </p>
+        </div>
+      )}
+
+      {/* Primary Wallet Overview (4 Core Cards) */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <div className="bg-surface rounded-sm p-6 shadow-md border border-secondary/10 hover:border-green-300 transition-colors">
           <div className="flex items-center justify-between mb-4">
@@ -3721,7 +3791,7 @@ const WalletContent = ({
               <Wallet className="w-6 h-6" />
             </div>
             <span className="text-[10px] uppercase font-bold tracking-wider bg-green-100 text-green-700 px-2 py-1 rounded-sm">
-              Available
+              Withdrawable
             </span>
           </div>
           <p className="text-3xl font-heading font-medium text-green-700">
@@ -3732,20 +3802,37 @@ const WalletContent = ({
           </p>
         </div>
 
-        <div className="bg-surface rounded-sm p-6 shadow-md border border-secondary/10 hover:border-yellow-300 transition-colors">
+        <div className="bg-surface rounded-sm p-6 shadow-md border border-secondary/10 hover:border-indigo-300 transition-colors">
           <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-yellow-50 rounded-sm text-yellow-600">
+            <div className="p-2 bg-indigo-50 rounded-sm text-indigo-600">
               <Clock className="w-6 h-6" />
             </div>
-            <span className="text-[10px] uppercase font-bold tracking-wider bg-yellow-100 text-yellow-700 px-2 py-1 rounded-sm">
-              Pending
+            <span className="text-[10px] uppercase font-bold tracking-wider bg-indigo-100 text-indigo-700 px-2 py-1 rounded-sm">
+              Reserved
             </span>
           </div>
-          <p className="text-3xl font-heading font-medium text-yellow-700">
-            ₹{(walletData?.pendingBalance || 0).toLocaleString()}
+          <p className="text-3xl font-heading font-medium text-indigo-700">
+            ₹{(walletData?.reservedBalance || 0).toLocaleString()}
           </p>
           <p className="text-sm text-text-secondary mt-1 font-light">
-            Pending Earnings
+            Amount Reserved in Payout Requests
+          </p>
+        </div>
+
+        <div className="bg-surface rounded-sm p-6 shadow-md border border-secondary/10 hover:border-emerald-300 transition-colors">
+          <div className="flex items-center justify-between mb-4">
+            <div className="p-2 bg-emerald-50 rounded-sm text-emerald-600">
+              <ArrowUpRight className="w-6 h-6" />
+            </div>
+            <span className="text-[10px] uppercase font-bold tracking-wider bg-emerald-100 text-emerald-700 px-2 py-1 rounded-sm">
+              Disbursed
+            </span>
+          </div>
+          <p className="text-3xl font-heading font-medium text-emerald-700">
+            ₹{(walletData?.totalPayouts || 0).toLocaleString()}
+          </p>
+          <p className="text-sm text-text-secondary mt-1 font-light">
+            Successfully Disbursed Amount
           </p>
         </div>
 
@@ -3754,75 +3841,159 @@ const WalletContent = ({
             <div className="p-2 bg-primary/5 rounded-sm text-primary">
               <TrendingUp className="w-6 h-6" />
             </div>
+            <span className="text-[10px] uppercase font-bold tracking-wider bg-secondary/10 text-primary px-2 py-1 rounded-sm">
+              Lifetime
+            </span>
           </div>
           <p className="text-3xl font-heading font-medium text-primary">
             ₹{(walletData?.totalEarnings || 0).toLocaleString()}
           </p>
           <p className="text-sm text-text-secondary mt-1 font-light">
-            Total Earnings
+            Total Lifetime Earnings
           </p>
         </div>
+      </div>
 
-        <div className="bg-surface rounded-sm p-6 shadow-md border border-secondary/10 hover:border-orange-300 transition-colors">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-orange-50 rounded-sm text-orange-600">
-              <CreditCard className="w-6 h-6" />
-            </div>
+      {/* Settlement Pipeline Breakdown (Pending Fulfillment, Return-Window Hold, COD Remittance, Commission) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-surface rounded-sm p-4 border border-secondary/10">
+          <div className="text-xs uppercase font-bold text-yellow-700">
+            Pending Fulfillment Settlement
           </div>
-          <p className="text-3xl font-heading font-medium text-orange-600">
+          <div className="text-xl font-heading font-medium text-yellow-700 mt-1">
+            ₹
+            {(
+              walletData?.pendingFulfillmentBalance ??
+              walletData?.pendingBalance ??
+              0
+            ).toLocaleString()}
+          </div>
+          <div className="text-xs text-text-secondary mt-0.5 font-light">
+            In-transit orders awaiting delivery
+          </div>
+        </div>
+
+        <div className="bg-surface rounded-sm p-4 border border-secondary/10">
+          <div className="text-xs uppercase font-bold text-blue-700">
+            Return-Window Hold
+          </div>
+          <div className="text-xl font-heading font-medium text-blue-700 mt-1">
+            ₹{(walletData?.holdBalance || 0).toLocaleString()}
+          </div>
+          <div className="text-xs text-text-secondary mt-0.5 font-light">
+            Delivered orders in return-window hold
+          </div>
+        </div>
+
+        <div className="bg-surface rounded-sm p-4 border border-secondary/10">
+          <div className="text-xs uppercase font-bold text-amber-700">
+            COD Awaiting Remittance
+          </div>
+          <div className="text-xl font-heading font-medium text-amber-700 mt-1">
+            ₹{(walletData?.awaitingCodRemittanceBalance || 0).toLocaleString()}
+          </div>
+          <div className="text-xs text-text-secondary mt-0.5 font-light">
+            Delivered COD orders awaiting courier remittance
+          </div>
+        </div>
+
+        <div className="bg-surface rounded-sm p-4 border border-secondary/10">
+          <div className="text-xs uppercase font-bold text-orange-700">
+            Platform Commission Paid
+          </div>
+          <div className="text-xl font-heading font-medium text-orange-600 mt-1">
             ₹{(walletData?.totalCommissionPaid || 0).toLocaleString()}
-          </p>
-          <p className="text-sm text-text-secondary mt-1 font-light">
-            Commission Paid
-          </p>
+          </div>
+          <div className="text-xs text-text-secondary mt-0.5 font-light">
+            Total marketplace commission deducted
+          </div>
         </div>
       </div>
 
-      {/* Wallet Info */}
-      <div className="bg-secondary/5 border border-secondary/10 rounded-sm p-6 flex items-start gap-4">
-        <div className="p-2 bg-secondary/10 rounded-sm text-secondary shrink-0">
-          <Clock className="w-5 h-5" />
-        </div>
-        <div>
-          <p className="font-heading font-medium text-lg text-primary mb-1">
-            When do I get paid?
-          </p>
-          <p className="text-sm text-text-secondary font-light leading-relaxed">
-            Your wallet balance is credited when orders are marked as{" "}
-            <strong className="text-primary font-medium">"Delivered"</strong>.
-            Orders in pending, confirmed, or shipped status will appear in your
-            dashboard stats but won't be added to your wallet until delivery is
-            confirmed.
-          </p>
-        </div>
-      </div>
-
-      {/* Payout Section */}
+      {/* Payout Request Section */}
       <div className="bg-surface rounded-sm p-8 shadow-md border border-secondary/10">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h3 className="font-heading font-medium text-xl text-primary mb-1">
-              Request Payout
+              Submit Payout Request
             </h3>
             <p className="text-sm text-text-secondary font-light">
               Minimum payout:{" "}
-              <span className="font-medium text-primary">₹500</span> | Payouts
-              processed within 3-5 business days
+              <span className="font-medium text-primary">₹500</span> |{" "}
+              {hasActivePayoutRequest
+                ? "You currently have an active payout request under Admin review/processing."
+                : "Requests are reviewed by Admin and disbursed within 3-5 business days."}
             </p>
           </div>
           <button
             onClick={() => setShowPayoutModal(true)}
-            disabled={(walletData?.balance || 0) < 500}
-            className={`px-8 py-3 rounded-sm flex items-center gap-2 font-bold uppercase tracking-wider transition-all duration-300 shadow-md transform hover:-translate-y-0.5 ${(walletData?.balance || 0) >= 500
-              ? "bg-accent text-primary hover:bg-primary hover:text-surface"
-              : "bg-gray-200 text-gray-400 cursor-not-allowed shadow-none transform-none"
-              }`}
+            disabled={!canRequestPayout}
+            className={`px-8 py-3 rounded-sm flex items-center gap-2 font-bold uppercase tracking-wider transition-all duration-300 shadow-md transform hover:-translate-y-0.5 ${
+              canRequestPayout
+                ? "bg-accent text-primary hover:bg-primary hover:text-surface"
+                : "bg-gray-200 text-gray-400 cursor-not-allowed shadow-none transform-none"
+            }`}
           >
             <ArrowUpRight className="w-4 h-4" />
-            Request Payout
+            {hasActivePayoutRequest ? "Payout Under Review" : "Request Payout"}
           </button>
         </div>
       </div>
+
+      {/* Payout Requests Lifecycle History */}
+      {(walletData?.payoutRequests || []).length > 0 && (
+        <div className="bg-surface rounded-sm shadow-md border border-secondary/10 overflow-hidden">
+          <div className="p-5 border-b border-secondary/10 bg-background/30">
+            <h3 className="font-heading font-medium text-lg text-primary">
+              Payout Requests &amp; Disbursement Status
+            </h3>
+          </div>
+          <div className="divide-y divide-secondary/10">
+            {walletData.payoutRequests.map((reqItem) => (
+              <div
+                key={reqItem._id}
+                className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-primary">
+                      ₹{Math.abs(Number(reqItem.amount) || 0).toLocaleString()}
+                    </span>
+                    {getPayoutStatusBadge(reqItem.status)}
+                  </div>
+                  <p className="text-xs text-text-secondary mt-1">
+                    Requested on{" "}
+                    {new Date(reqItem.createdAt).toLocaleDateString()}
+                    {reqItem.payoutReference
+                      ? ` | Bank UTR: ${reqItem.payoutReference}`
+                      : ""}
+                  </p>
+                  {reqItem.rejectionReason && (
+                    <p className="text-xs text-red-600 mt-1">
+                      Rejection Reason: {reqItem.rejectionReason} (Funds returned to Available Balance)
+                    </p>
+                  )}
+                  {reqItem.failureReason && (
+                    <p className="text-xs text-rose-600 mt-1">
+                      Transfer Failure Reason: {reqItem.failureReason} (Funds returned to Available Balance)
+                    </p>
+                  )}
+                </div>
+                <div className="text-xs text-text-secondary md:text-right">
+                  {reqItem.disbursedAt ? (
+                    <span className="text-green-700 font-medium">
+                      Disbursed:{" "}
+                      {new Date(reqItem.disbursedAt).toLocaleDateString()}
+                    </span>
+                  ) : (
+                    <span>Subject to Admin verification</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Transaction History */}
       <div className="bg-surface rounded-sm shadow-lg border border-secondary/10 overflow-hidden">

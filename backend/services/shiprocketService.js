@@ -256,7 +256,18 @@ class ShiprocketService {
   }
 
   /**
-   * Verifies if a pickup location name exists in the Shiprocket account
+   * Verifies if a pickup location name exists in the Shiprocket account.
+   *
+   * Returns:
+   *   verified         {boolean}  true only if the location is found in Shiprocket.
+   *   locationName     {string}   Canonical name as returned by Shiprocket.
+   *   locationId       {number}   Shiprocket internal address id.
+   *   shiprocketStatus {number}   Shiprocket status field (2=active, 1=pending/unverified).
+   *   phoneVerified    {number}   Shiprocket phone_verified field (1=yes, 0=no).
+   *   isPendingPhone   {boolean}  true when the location is registered but phone is unverified.
+   *                               Orders can still be placed but will show "Unverified" in
+   *                               Shiprocket until the vendor verifies the pickup phone via OTP.
+   *   verifiedAt       {Date}
    */
   async verifyPickupLocation(locationName) {
     if (!locationName) {
@@ -271,17 +282,31 @@ class ShiprocketService {
 
       const shippingAddresses = response.data?.data?.shipping_address || [];
       const recentAddresses = response.data?.data?.recent_addresses || [];
-      const allAddresses = [...(Array.isArray(shippingAddresses) ? shippingAddresses : []), ...(Array.isArray(recentAddresses) ? recentAddresses : [])];
+      const allAddresses = [
+        ...(Array.isArray(shippingAddresses) ? shippingAddresses : []),
+        ...(Array.isArray(recentAddresses) ? recentAddresses : []),
+      ];
 
       const matched = allAddresses.find((addr) =>
         (addr.pickup_location || addr.location_name || addr.pickup_code || '').trim().toLowerCase() === locationName.trim().toLowerCase()
       );
 
       if (matched) {
+        // status=2 → active/primary; status=1 → registered but pending phone verification
+        // phone_verified=0 → pickup phone not yet OTP-confirmed by vendor in Shiprocket
+        const shiprocketStatus = typeof matched.status === 'number' ? matched.status : null;
+        const phoneVerified = typeof matched.phone_verified === 'number' ? matched.phone_verified : null;
+        const isPendingPhone = phoneVerified === 0;
+
         return {
           verified: true,
           locationName: matched.pickup_location || matched.location_name || locationName,
           locationId: matched.id || matched.address_id || null,
+          shiprocketStatus,
+          phoneVerified,
+          // isPendingPhone=true means location exists but phone is unverified.
+          // Orders will show "Pickup address is unverified" in Shiprocket until phone is confirmed.
+          isPendingPhone,
           verifiedAt: new Date(),
         };
       }
@@ -372,10 +397,11 @@ class ShiprocketService {
   async createShipment(vendorOrder, order, vendor) {
     const token = await this.login();
 
-    // Verify vendor pickup location configuration
+    // Prefer shiprocket_pickup_code over shiprocketLocationName over facilityName
+    // so that the code stored from Shiprocket's confirmed registration is always preferred.
     const pickupLocation =
-      vendor?.pickupAddress?.shiprocketLocationName ||
       vendor?.shiprocket_pickup_code ||
+      vendor?.pickupAddress?.shiprocketLocationName ||
       vendor?.pickupAddress?.facilityName;
 
     if (!pickupLocation) {
@@ -390,6 +416,16 @@ class ShiprocketService {
       const err = new Error(verification.message || `Pickup location '${pickupLocation}' is not registered in Shiprocket.`);
       err.code = verification.reason || 'PICKUP_LOCATION_NOT_REGISTERED';
       throw err;
+    }
+
+    // Log a warning when phone is unverified — orders will show "Unverified" in Shiprocket
+    // UI until the vendor completes phone OTP via the Shiprocket Seller Panel.
+    if (verification.isPendingPhone) {
+      console.warn(
+        `[Shiprocket] Pickup location '${verification.locationName}' (vendor ${vendor?._id}) ` +
+        `is registered but phone is NOT verified (phone_verified=0). ` +
+        `Shiprocket may mark this order as "Pickup address is unverified" until phone OTP is completed.`
+      );
     }
 
     // REUSE EXISTING SHIPMENT: If shipmentId already exists, NEVER call /orders/create/adhoc again!

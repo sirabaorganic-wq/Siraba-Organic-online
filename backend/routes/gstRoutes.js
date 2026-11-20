@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const GSTSettings = require('../models/GSTSettings');
+const { CUSTOMER_PRODUCT_GST_RATE } = require('../utils/gstEngine');
 const { protect, admin } = require('../middleware/authMiddleware');
 
 /**
@@ -39,10 +40,8 @@ router.put('/gst-settings', protect, admin, async (req, res) => {
         // Update fields if provided
         if (gst_enabled !== undefined) settings.gst_enabled = gst_enabled;
         if (default_gst_percentage !== undefined) {
-            if (default_gst_percentage < 0 || default_gst_percentage > 100) {
-                return res.status(400).json({ message: 'GST percentage must be between 0 and 100' });
-            }
-            settings.default_gst_percentage = default_gst_percentage;
+            // Statutory security boundary: Customer product GST rate is pinned to authoritative 18%
+            settings.default_gst_percentage = CUSTOMER_PRODUCT_GST_RATE;
         }
         if (admin_gst_number !== undefined) settings.admin_gst_number = admin_gst_number;
         if (company_name) settings.company_name = company_name;

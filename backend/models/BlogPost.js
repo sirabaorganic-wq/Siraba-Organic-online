@@ -54,4 +54,7 @@ const blogPostSchema = new mongoose.Schema({
     timestamps: true
 });
 
+blogPostSchema.index({ createdAt: -1 });
+blogPostSchema.index({ published: 1, approvalStatus: 1, createdAt: -1 });
+
 module.exports = mongoose.model('BlogPost', blogPostSchema);

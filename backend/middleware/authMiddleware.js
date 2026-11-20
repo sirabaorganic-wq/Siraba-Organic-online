@@ -91,7 +91,7 @@ const protect = async (req, res, next) => {
 const admin = (req, res, next) => {
     const ip = req.ip || req.connection.remoteAddress;
 
-    if (req.user && req.user.isAdmin) {
+    if (req.user && (req.user.isAdmin || req.user.role === 'admin' || req.user.role === 'super_admin')) {
         securityLogger.logAdminAccess(
             req.user._id,
             `${req.method} ${req.path}`,
@@ -188,7 +188,7 @@ const adminOrVendorOnboarder = (req, res, next) => {
 const adminOrBlogCreator = (req, res, next) => {
     const ip = req.ip || req.connection.remoteAddress;
 
-    if (req.user && (req.user.isAdmin || req.user.role === 'blog_creator')) {
+    if (req.user && (req.user.isAdmin || req.user.role === 'blog_creator' || req.user.role === 'admin' || req.user.role === 'super_admin')) {
         next();
     } else {
         securityLogger.logUnauthorizedAccess(
@@ -223,4 +223,51 @@ const adminOrSubAdmin = (req, res, next) => {
     }
 };
 
-module.exports = { protect, admin, ownResource, optionalAuth, adminOrVendorOnboarder, adminOrBlogCreator, adminOrSubAdmin };
+/**
+ * Restricted permission check for exceptional administrative delivery override.
+ * Denies non-admins, sub-admins (vendor_onboarder, blog_creator), and any admin
+ * whose canOverrideDelivery permission has been explicitly disabled.
+ */
+const requireDeliveryOverridePermission = (req, res, next) => {
+    const ip = req.ip || req.connection?.remoteAddress || 'unknown';
+    const user = req.user;
+    const isRestrictedSubAdmin = user && (user.role === 'vendor_onboarder' || user.role === 'blog_creator' || user.role === 'subadmin');
+    const isOverrideAllowed = Boolean(
+        user &&
+        user.isAdmin === true &&
+        !user.isBlocked &&
+        !isRestrictedSubAdmin &&
+        user.canOverrideDelivery !== false
+    );
+
+    if (isOverrideAllowed) {
+        securityLogger.logAdminAccess(
+            user._id,
+            `DELIVERY_OVERRIDE: ${req.method} ${req.path}`,
+            ip
+        );
+        return next();
+    }
+
+    securityLogger.logUnauthorizedAccess(
+        user ? user._id : 'unknown',
+        `DeliveryOverride: ${req.method} ${req.path}`,
+        ip,
+        req.get ? req.get('user-agent') : ''
+    );
+    return res.status(403).json({
+        message: 'Not authorized to perform administrative delivery override.',
+        code: 'DELIVERY_OVERRIDE_FORBIDDEN'
+    });
+};
+
+module.exports = {
+    protect,
+    admin,
+    ownResource,
+    optionalAuth,
+    adminOrVendorOnboarder,
+    adminOrBlogCreator,
+    adminOrSubAdmin,
+    requireDeliveryOverridePermission
+};

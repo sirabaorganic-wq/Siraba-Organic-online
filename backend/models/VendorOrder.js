@@ -35,8 +35,16 @@ const vendorOrderSchema = mongoose.Schema(
       },
     ],
 
-    // Vendor-specific order details
-    subtotal: { type: Number, required: true },
+    // Vendor-specific order details & coupon/discount allocation (PF-10)
+    grossSubtotal: { type: Number },
+    discountShare: { type: Number, default: 0 },
+    discountFundedBy: {
+      type: String,
+      enum: ["vendor", "platform", "none"],
+      default: "vendor",
+    },
+    platformDiscountSubsidy: { type: Number, default: 0 },
+    subtotal: { type: Number, required: true }, // Attributable vendor subtotal (net of vendor-funded discount)
     tax: { type: Number, default: 0 },
     commission: { type: Number, default: 0 },
     commissionRateAtOrder: { type: Number },
@@ -63,8 +71,34 @@ const vendorOrderSchema = mongoose.Schema(
     estimatedGatewayFee: { type: Number, default: 0 },
     expectedNetContribution: { type: Number, default: 0 },
 
-    // Status tracking
+    // Status tracking (Fulfillment & Shipment lifecycle)
     status: {
+      type: String,
+      enum: [
+        "pending",
+        "confirmed",
+        "processing",
+        "pickup_scheduled",
+        "pickup_pending",
+        "pickup_failed",
+        "partially_shipped",
+        "shipped",
+        "in_transit",
+        "out_for_delivery",
+        "delivery_failed",
+        "delivered",
+        "cancelled",
+        "returned",
+        "rto",
+        "partially_failed",
+        "shipment_failed",
+        "shipment_blocked_pickup_unverified"
+      ],
+      default: "pending",
+    },
+
+    // Explicit Fulfillment Status (independent from settlementStatus and payoutStatus)
+    fulfillmentStatus: {
       type: String,
       enum: [
         "pending",
@@ -129,10 +163,95 @@ const vendorOrderSchema = mongoose.Schema(
     vendorNotes: { type: String },
     customerNotes: { type: String },
 
-    // Payout
+    // Internal Vendor Wallet Settlement Lifecycle (independent of bank payoutStatus)
+    settlementStatus: {
+      type: String,
+      enum: [
+        "unsettled",
+        "awaiting_payment",
+        "pending",
+        "awaiting_cod_remittance",
+        "eligible_on_hold",
+        "eligible",
+        "settled",
+        "reversed",
+        "ineligible",
+        "reconciliation_required",
+      ],
+      default: "pending",
+      index: true,
+    },
+    settledAt: { type: Date },
+    reversedAt: { type: Date },
+    settlementSource: {
+      type: String,
+      enum: [
+        "shiprocket_webhook",
+        "admin_delivery_override",
+        "cod_remittance_verified",
+        "return_hold_matured",
+        "vendor_manual",
+        "admin_manual",
+        "reconciliation_backfill",
+        "razorpay_route",
+      ],
+    },
+    settlementIdempotencyKey: { type: String },
+
+    // Return-Window Hold Tracking (PF-03)
+    holdUntil: { type: Date, index: true },
+    returnWindowDaysApplied: { type: Number },
+    returnWindowPolicySource: { type: String },
+
+    // COD Remittance Verification (PF-02)
+    codRemittanceStatus: {
+      type: String,
+      enum: ["not_applicable", "awaiting_remittance", "remitted", "disputed", "failed"],
+      default: "not_applicable",
+      index: true,
+    },
+    codRemittanceReference: { type: String },
+    codRemittedAmount: { type: Number },
+    codRemittedAt: { type: Date },
+    codRemittedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    codRemittanceSource: { type: String },
+
+    // Post-Disbursement Reversal / Reconciliation Tracking (PF-03)
+    reconciliationRequired: { type: Boolean, default: false },
+    reconciliationReason: { type: String },
+
+    // Administrative Delivery Override Audit Trail
+    deliveryOverrides: [
+      {
+        adminId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+        adminEmail: { type: String },
+        timestamp: { type: Date, default: Date.now },
+        previousFulfillmentStatus: { type: String },
+        newFulfillmentStatus: { type: String },
+        previousSettlementStatus: { type: String },
+        reason: { type: String, required: true },
+        reference: { type: String },
+        source: { type: String, default: "admin_delivery_override" },
+        ipAddress: { type: String },
+      },
+    ],
+
+    // Payout (Vendor withdrawal & bank disbursement lifecycle)
     payoutStatus: {
       type: String,
-      enum: ["pending", "processing", "completed", "failed", "refunded"],
+      enum: [
+        "unrequested",
+        "pending",
+        "requested",
+        "under_review",
+        "approved",
+        "processing",
+        "completed",
+        "paid",
+        "rejected",
+        "failed",
+        "refunded",
+      ],
       default: "pending",
     },
     payoutDate: { type: Date },
@@ -199,5 +318,20 @@ vendorOrderSchema.index({ shiprocketOrderId: 1 }, { sparse: true });
 // 8. Date-based queries
 vendorOrderSchema.index({ createdAt: -1 });
 vendorOrderSchema.index({ deliveredAt: 1 }, { sparse: true });
+vendorOrderSchema.index({ settlementIdempotencyKey: 1 }, { unique: true, sparse: true });
+vendorOrderSchema.index({ vendor: 1, settlementStatus: 1, status: 1 });
+vendorOrderSchema.index({ vendor: 1, fulfillmentStatus: 1, deliveredAt: -1 });
+vendorOrderSchema.index({ vendor: 1, settlementStatus: 1, deliveredAt: -1 });
+
+// Keep status and fulfillmentStatus synchronized on save
+vendorOrderSchema.pre("save", function () {
+  if (this.isModified("status") && !this.isModified("fulfillmentStatus")) {
+    this.fulfillmentStatus = this.status;
+  } else if (this.isModified("fulfillmentStatus") && !this.isModified("status")) {
+    this.status = this.fulfillmentStatus;
+  } else if (!this.fulfillmentStatus && this.status) {
+    this.fulfillmentStatus = this.status;
+  }
+});
 
 module.exports = mongoose.model("VendorOrder", vendorOrderSchema);
