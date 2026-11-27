@@ -27,7 +27,8 @@ const invoiceSchema = mongoose.Schema(
     order: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Order",
-      required: true,
+      required: false,
+      default: null,
     },
     vendorOrder: {
       type: mongoose.Schema.Types.ObjectId,
@@ -42,14 +43,91 @@ const invoiceSchema = mongoose.Schema(
     customer: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      required: false,
+      default: null,
     },
     status: {
       type: String,
-      enum: ["draft", "issued", "paid", "cancelled", "refunded"],
+      enum: ["draft", "issued", "paid", "cancelled", "refunded", "staging_preview"],
       default: "issued",
       index: true,
     },
+    // Distinct financial reconciliation / payment status
+    paymentStatus: {
+      type: String,
+      enum: ["unpaid", "partially_paid", "paid", "overdue"],
+      default: "unpaid",
+      index: true,
+    },
+    // Monthly billing period (Asia/Kolkata)
+    billingPeriod: {
+      year: { type: Number, index: true },
+      month: { type: Number, index: true },
+      startDate: { type: Date },
+      endDate: { type: Date },
+      timezone: { type: String, default: "Asia/Kolkata" },
+    },
+    // Monthly vendor commission financial reconciliation tracking
+    commissionPrincipalAmount: { type: Number, default: 0 },
+    commissionPrincipalAdjusted: { type: Number, default: 0 },
+    commissionPrincipalOutstanding: { type: Number, default: 0 },
+    commissionGSTAmount: { type: Number, default: 0 },
+    commissionGSTAdjusted: { type: Number, default: 0 },
+    commissionGSTOutstanding: { type: Number, default: 0 },
+    totalInvoiceAmount: { type: Number, default: 0 },
+    totalAdjustedAmount: { type: Number, default: 0 },
+    totalOutstandingAmount: { type: Number, default: 0 },
+
+    commissionBreakdown: {
+      eligibleCommissionBase: { type: Number, default: 0 },
+      effectiveRate: { type: Number, default: 0 },
+      rateSource: { type: String, enum: ["admin", "package", "mixed"], default: "admin" },
+      sacCode: { type: String, default: "998311" },
+      gstRate: { type: Number, default: 18 },
+      isInterState: { type: Boolean, default: false },
+      supplierState: { type: String },
+      customerState: { type: String },
+      cgstAmount: { type: Number, default: 0 },
+      sgstAmount: { type: Number, default: 0 },
+      igstAmount: { type: Number, default: 0 },
+    },
+
+    vendorOrders: [{ type: mongoose.Schema.Types.ObjectId, ref: "VendorOrder" }],
+
+    orderAnnexure: [
+      {
+        vendorOrderId: { type: mongoose.Schema.Types.ObjectId, ref: "VendorOrder" },
+        orderNumber: { type: String },
+        orderDate: { type: Date },
+        deliveredDate: { type: Date },
+        subtotal: { type: Number },
+        commissionRate: { type: Number },
+        commissionSource: { type: String },
+        commissionAmount: { type: Number },
+        gstRate: { type: Number },
+        gstAmount: { type: Number },
+        cgstAmount: { type: Number, default: 0 },
+        sgstAmount: { type: Number, default: 0 },
+        igstAmount: { type: Number, default: 0 },
+        netAmount: { type: Number },
+        commissionAlreadyDeducted: { type: Boolean, default: true },
+      },
+    ],
+
+    adjustmentTransactions: [
+      {
+        transactionId: { type: String },
+        walletTransactionId: { type: mongoose.Schema.Types.ObjectId },
+        type: { type: String },
+        amount: { type: Number, required: true },
+        target: { type: String, enum: ["commission_principal", "gst", "total"], default: "gst" },
+        method: { type: String },
+        reference: { type: String },
+        date: { type: Date, default: Date.now },
+        note: { type: String },
+        performedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      },
+    ],
     issuedAt: {
       type: Date,
       default: Date.now,
@@ -85,6 +163,27 @@ const invoiceSchema = mongoose.Schema(
       phone: { type: String },
       isMarketplaceFacilitator: { type: Boolean, default: false },
       facilitatorName: { type: String, default: "Siraba Organic" },
+    },
+
+    // ── Operator Snapshot (Immutable Marketplace Operator snapshot) ────────
+    operatorSnapshot: {
+      legalName: { type: String, default: "Siraba Organic Private Limited" },
+      tradeName: { type: String, default: "Siraba Organic" },
+      address: { type: String },
+      city: { type: String },
+      state: { type: String },
+      stateCode: { type: String },
+      postalCode: { type: String },
+      country: { type: String, default: "India" },
+      fullAddress: { type: String },
+      gstin: { type: String },
+      pan: { type: String },
+      cin: { type: String },
+      email: { type: String },
+      phone: { type: String },
+      isMarketplaceFacilitator: { type: Boolean, default: true },
+      facilitatorName: { type: String, default: "Siraba Organic" },
+      snapshotAt: { type: Date },
     },
 
     // ── Buyer Snapshot (Immutable at issuance) ────────────────────────────
@@ -160,6 +259,7 @@ const invoiceSchema = mongoose.Schema(
       cgstAmount: { type: Number, default: 0 },
       sgstAmount: { type: Number, default: 0 },
       igstAmount: { type: Number, default: 0 },
+      pricingModel: { type: String, enum: ["GST_INCLUSIVE", "GST_EXCLUSIVE", "GST_EXTRA_OVER_COMMISSION"], default: "GST_INCLUSIVE" },
     },
 
     // ── Credit Note / Refund Reference ───────────────────────────────────
@@ -222,19 +322,36 @@ const invoiceSchema = mongoose.Schema(
 );
 
 // ── Compound Indexes for Idempotency & Lookups ───────────────────────────
-// Guarantees only one invoice of a given type exists per Order or VendorOrder
+// Guarantees only one order-level invoice of a given type exists per Order or VendorOrder
 invoiceSchema.index(
   { invoiceType: 1, order: 1, vendorOrder: 1 },
   {
     unique: true,
-    partialFilterExpression: { invoiceType: { $ne: "CREDIT_NOTE" } },
+    partialFilterExpression: {
+      invoiceType: { $nin: ["CREDIT_NOTE", "VENDOR_COMMISSION_INVOICE"] },
+      order: { $exists: true, $ne: null },
+    },
   }
 );
 
-// Rapid lookups by customer or vendor
+// Guarantees exactly one monthly commission invoice per eligible vendor per billing period
+invoiceSchema.index(
+  { invoiceType: 1, vendor: 1, "billingPeriod.year": 1, "billingPeriod.month": 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      invoiceType: "VENDOR_COMMISSION_INVOICE",
+      "billingPeriod.year": { $exists: true },
+    },
+  }
+);
+
+// Rapid lookups by customer, vendor, billing period
 invoiceSchema.index({ customer: 1, createdAt: -1 });
 invoiceSchema.index({ vendor: 1, createdAt: -1 });
+invoiceSchema.index({ vendor: 1, "billingPeriod.year": -1, "billingPeriod.month": -1 });
 invoiceSchema.index({ order: 1 });
 invoiceSchema.index({ vendorOrder: 1 });
+invoiceSchema.index({ invoiceType: 1, paymentStatus: 1 });
 
 module.exports = mongoose.model("Invoice", invoiceSchema);

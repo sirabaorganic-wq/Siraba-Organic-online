@@ -2242,6 +2242,29 @@ router.put(
         await vendorOrder.save();
       }
 
+      // Notify customer if vendor confirms or begins processing the order
+      if ((normalizedStatus === "confirmed" || normalizedStatus === "processing") && previousStatus === "pending") {
+        try {
+          const Order = require("../models/Order");
+          const mainOrder = await Order.findById(vendorOrder.order);
+          if (mainOrder && mainOrder.user) {
+            const { dispatchCustomerNotification, CUSTOMER_NOTIFICATION_EVENTS } = require("../services/customerNotificationService");
+            dispatchCustomerNotification({
+              eventType: CUSTOMER_NOTIFICATION_EVENTS.VENDOR_APPROVED,
+              userId: mainOrder.user,
+              orderId: mainOrder._id,
+              vendorOrderId: vendorOrder._id,
+              metadata: {
+                orderNumber: String(mainOrder._id).slice(-8),
+                deliveryCity: vendorOrder.shippingAddress?.city,
+              },
+            }).catch((e) => console.error("Error dispatching customer vendor approval notification:", e.message));
+          }
+        } catch (notifErr) {
+          console.error("Failed to enqueue customer vendor approval notification:", notifErr.message);
+        }
+      }
+
       // Sync non-delivery status back to main Order
       const allVendorOrders = await VendorOrder.find({
         order: vendorOrder.order,

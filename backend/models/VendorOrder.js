@@ -48,7 +48,22 @@ const vendorOrderSchema = mongoose.Schema(
     tax: { type: Number, default: 0 },
     commission: { type: Number, default: 0 },
     commissionRateAtOrder: { type: Number },
+    commissionSourceAtOrder: {
+      type: String,
+      enum: ["admin", "package"],
+      default: "admin",
+    },
     planAtOrder: { type: String },
+    commissionSnapshot: {
+      rate: { type: Number },
+      source: { type: String, enum: ["admin", "package"], default: "admin" },
+      plan: { type: String },
+      baseAmount: { type: Number },
+      commissionAmount: { type: Number },
+      sacCode: { type: String, default: "998311" },
+      gstRate: { type: Number, default: 18 },
+      appliedAt: { type: Date, default: Date.now },
+    },
     netAmount: { type: Number, required: true }, // subtotal - commission
 
     // Tax breakdown snapshot
@@ -60,7 +75,9 @@ const vendorOrderSchema = mongoose.Schema(
       sgst: { type: Number, default: 0 },
       igst: { type: Number, default: 0 },
       totalTax: { type: Number, default: 0 },
+      pricingModel: { type: String, enum: ["GST_INCLUSIVE", "GST_EXCLUSIVE"], default: "GST_INCLUSIVE" },
     },
+    pricingModel: { type: String, enum: ["GST_INCLUSIVE", "GST_EXCLUSIVE"], default: "GST_INCLUSIVE" },
 
     // Shipping Economics Snapshot
     shippingThresholdAtOrder: { type: Number, default: 999 },
@@ -147,6 +164,34 @@ const vendorOrderSchema = mongoose.Schema(
     shiprocketStatus: { type: String },
     shippingRoutingCode: { type: String },
     labelUrl: { type: String },
+
+    // Customer-Controlled Courier Selection & Quote Audit Fields
+    selectedCourierCompanyId: { type: Number, index: true },
+    selectedCourierName: { type: String },
+    selectedCourierServiceMode: { type: String, enum: ["Surface", "Air", "Express", "Standard", "Other"], default: "Surface" },
+    quotedShippingCharge: { type: Number, default: 0 },
+    actualShippingCharge: { type: Number },
+    courierQuoteReference: { type: String },
+    courierQuoteExpiresAt: { type: Date },
+    courierAssignmentStatus: {
+      type: String,
+      enum: ["pending", "assigned", "failed", "retrying", "manual_intervention_required"],
+      default: "pending",
+      index: true,
+    },
+    courierAssignmentFailureReason: { type: String },
+
+    // Persisted tracking scan event history from Shiprocket
+    trackingEvents: [
+      {
+        status: { type: String },
+        rawStatus: { type: String },
+        activity: { type: String },
+        location: { type: String },
+        timestamp: { type: Date },
+        eventId: { type: String },
+      },
+    ],
 
     // Customer info (copied for vendor reference)
     shippingAddress: {

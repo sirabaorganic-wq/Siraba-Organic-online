@@ -369,19 +369,72 @@ const TrackOrder = () => {
 
                                             {/* Shipment Courier Details */}
                                             {shipment.awbCode || shipment.courierName ? (
-                                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-surface p-3 rounded-sm border border-secondary/10 mb-4 text-xs">
-                                                    <div>
-                                                        <p className="text-text-secondary uppercase text-[10px] font-bold">Courier Partner</p>
-                                                        <p className="font-bold text-primary mt-0.5">{shipment.courierName || 'Shiprocket Air Express'}</p>
+                                                <div className="space-y-3 mb-4">
+                                                    <div className="grid grid-cols-1 sm:grid-cols-3 md:grid-cols-4 gap-3 bg-surface p-3.5 rounded-sm border border-secondary/10 text-xs">
+                                                        <div>
+                                                            <p className="text-text-secondary uppercase text-[10px] font-bold">Courier Partner</p>
+                                                            <p className="font-bold text-primary mt-0.5">{shipment.courierPartner || shipment.courierName || 'Shiprocket Designated'}</p>
+                                                        </div>
+                                                        <div>
+                                                            <p className="text-text-secondary uppercase text-[10px] font-bold">AWB / Tracking ID</p>
+                                                            <p className="font-mono font-bold text-primary mt-0.5">{shipment.awbCode || shipment.trackingId || 'Pending Assignment'}</p>
+                                                        </div>
+                                                        <div>
+                                                            <p className="text-text-secondary uppercase text-[10px] font-bold">Pickup Status</p>
+                                                            <p className="font-bold text-primary mt-0.5">{shipment.pickupStatus || 'Pending Pickup'}</p>
+                                                        </div>
+                                                        <div>
+                                                            <p className="text-text-secondary uppercase text-[10px] font-bold">Booking Date</p>
+                                                            <p className="text-text-secondary mt-0.5">
+                                                                {shipment.shipmentBookingDate ? new Date(shipment.shipmentBookingDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'N/A'}
+                                                            </p>
+                                                        </div>
+                                                        {shipment.currentLocation && (
+                                                            <div>
+                                                                <p className="text-text-secondary uppercase text-[10px] font-bold">Current Location</p>
+                                                                <p className="font-bold text-emerald-800 mt-0.5 flex items-center gap-1">
+                                                                    <MapPin size={12} className="text-emerald-700" /> {shipment.currentLocation}
+                                                                </p>
+                                                            </div>
+                                                        )}
+                                                        {shipment.estimatedDeliveryDate && (
+                                                            <div>
+                                                                <p className="text-text-secondary uppercase text-[10px] font-bold">Estimated Delivery</p>
+                                                                <p className="font-bold text-purple-900 mt-0.5 flex items-center gap-1">
+                                                                    <Clock size={12} className="text-purple-700" /> {new Date(shipment.estimatedDeliveryDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                                                                </p>
+                                                            </div>
+                                                        )}
+                                                        {shipment.lastSynchronizedAt && (
+                                                            <div>
+                                                                <p className="text-text-secondary uppercase text-[10px] font-bold">Last Synchronized</p>
+                                                                <p className="text-text-secondary mt-0.5 text-[11px]">
+                                                                    {new Date(shipment.lastSynchronizedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                                                                </p>
+                                                            </div>
+                                                        )}
                                                     </div>
-                                                    <div>
-                                                        <p className="text-text-secondary uppercase text-[10px] font-bold">AWB / Tracking Number</p>
-                                                        <p className="font-mono font-bold text-primary mt-0.5">{shipment.awbCode || 'Pending Assignment'}</p>
-                                                    </div>
-                                                    <div>
-                                                        <p className="text-text-secondary uppercase text-[10px] font-bold">Shipment Reference</p>
-                                                        <p className="font-mono text-text-secondary mt-0.5">{shipment.shipmentId ? `#${shipment.shipmentId}` : 'Generated'}</p>
-                                                    </div>
+
+                                                    {/* Real-time Tracking Events Timeline */}
+                                                    {Array.isArray(shipment.trackingEvents) && shipment.trackingEvents.length > 0 && (
+                                                        <div className="bg-surface/50 border border-secondary/10 rounded-sm p-3 text-xs">
+                                                            <p className="text-[10px] uppercase font-bold text-text-secondary tracking-wider mb-2">Shipment Activity Log</p>
+                                                            <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                                                                {[...shipment.trackingEvents].reverse().map((evt, eIdx) => (
+                                                                    <div key={eIdx} className="flex justify-between items-start text-[11px] border-b border-secondary/5 pb-1">
+                                                                        <div className="flex items-center gap-1.5">
+                                                                            <span className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0"></span>
+                                                                            <span className="font-medium text-primary">{evt.activity || evt.rawStatus}</span>
+                                                                            {evt.location && <span className="text-text-secondary text-[10px]">({evt.location})</span>}
+                                                                        </div>
+                                                                        <span className="text-text-secondary text-[10px] whitespace-nowrap ml-2">
+                                                                            {evt.timestamp ? new Date(evt.timestamp).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}
+                                                                        </span>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             ) : (
                                                 <div className="p-3 bg-secondary/5 rounded-sm border border-secondary/10 mb-4 text-xs text-text-secondary flex items-center gap-2">

@@ -411,28 +411,44 @@ router.put(
 // @access  Private/Admin
 router.put("/vendors/:id/commission", protect, admin, async (req, res) => {
   try {
-    const { commissionRate, pricingTier } = req.body;
+    const { commissionRate, pricingTier, commissionSource } = req.body;
     const vendor = await Vendor.findById(req.params.id);
 
     if (!vendor) {
       return res.status(404).json({ message: "Vendor not found" });
     }
 
-    if (commissionRate !== undefined && commissionRate !== null && commissionRate !== "") {
+    if (commissionSource === "package") {
+      vendor.commissionSource = "package";
+      const { resolveVendorCommissionRate } = require("../utils/gstEngine");
+      const resolved = resolveVendorCommissionRate(vendor);
+      vendor.commissionRate = resolved.rate;
+    } else if (commissionRate !== undefined && commissionRate !== null && commissionRate !== "") {
       const rateNum = Number(commissionRate);
       if (isNaN(rateNum) || rateNum < 0 || rateNum > 100) {
         return res.status(400).json({ message: "Commission rate must be a number between 0 and 100" });
       }
       vendor.commissionRate = rateNum;
+      vendor.commissionSource = "admin";
     }
 
     if (pricingTier) vendor.pricingTier = pricingTier;
+
+    vendor.commissionConfigSnapshot = {
+      source: vendor.commissionSource || "admin",
+      rate: vendor.commissionRate,
+      plan: vendor.subscription?.plan || "starter",
+      updatedAt: new Date(),
+      updatedBy: req.user?._id,
+    };
 
     await vendor.save();
     res.json({
       message: "Vendor commission rate updated successfully",
       vendorId: vendor._id,
       commissionRate: vendor.commissionRate,
+      commissionSource: vendor.commissionSource,
+      commissionConfigSnapshot: vendor.commissionConfigSnapshot,
       pricingTier: vendor.pricingTier,
     });
   } catch (error) {
@@ -2464,6 +2480,287 @@ router.get("/products/:id/compliance/audit", protect, admin, async (req, res) =>
     res.json(logs);
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+});
+
+// ============================================================================
+// ADMIN VENDOR COMMISSION INVOICES MANAGEMENT (GST EXTRA MODEL)
+// ============================================================================
+const {
+  generateMonthlyVendorCommissionInvoice,
+  runMonthlyBillingForAllVendors,
+  adjustInvoicePayment,
+  renderCommissionInvoiceHtml,
+  generateCommissionInvoicePdf,
+  generateMonthlyOrderAnnexureCsv,
+} = require("../services/vendorCommissionBillingService");
+const Invoice = require("../models/Invoice");
+
+// ============================================================================
+// ADMIN FINANCE DOCUMENTS MANAGEMENT (CUSTOMER INVOICES & VENDOR SETTLEMENTS)
+// ============================================================================
+
+// @desc    Get all customer tax invoices (B2C goods invoices)
+// @route   GET /api/admin/customer-invoices
+// @access  Private/Admin
+router.get("/customer-invoices", protect, admin, async (req, res) => {
+  try {
+    const { vendorId, search, page = 1, limit = 20 } = req.query;
+
+    const query = {
+      invoiceType: "CUSTOMER_TAX_INVOICE",
+      status: { $ne: "cancelled" },
+    };
+
+    if (vendorId) query.vendor = vendorId;
+    if (search) {
+      query.$or = [
+        { invoiceNumber: { $regex: search, $options: "i" } },
+        { "buyerSnapshot.name": { $regex: search, $options: "i" } },
+        { "sellerSnapshot.legalName": { $regex: search, $options: "i" } },
+      ];
+    }
+
+    const total = await Invoice.countDocuments(query);
+    const invoices = await Invoice.find(query)
+      .populate("vendor", "storeName businessName email phone gstNumber")
+      .populate("order", "orderNumber status isPaid totalPrice createdAt")
+      .sort({ createdAt: -1 })
+      .skip((Number(page) - 1) * Number(limit))
+      .limit(Number(limit));
+
+    res.json({
+      invoices,
+      page: Number(page),
+      pages: Math.ceil(total / Number(limit)),
+      total,
+    });
+  } catch (error) {
+    console.error("Admin customer invoices fetch error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Get all vendor order settlement statements
+// @route   GET /api/admin/vendor-settlements
+// @access  Private/Admin
+router.get("/vendor-settlements", protect, admin, async (req, res) => {
+  try {
+    const { vendorId, search, status, page = 1, limit = 20 } = req.query;
+
+    const query = {
+      invoiceType: "VENDOR_SETTLEMENT_STATEMENT",
+    };
+
+    if (vendorId) query.vendor = vendorId;
+    if (status) query.status = status;
+    if (search) {
+      query.$or = [
+        { invoiceNumber: { $regex: search, $options: "i" } },
+        { "sellerSnapshot.legalName": { $regex: search, $options: "i" } },
+      ];
+    }
+
+    const total = await Invoice.countDocuments(query);
+    const settlements = await Invoice.find(query)
+      .populate("vendor", "storeName businessName email phone gstNumber")
+      .populate("vendorOrder", "status payoutStatus subtotal commission netAmount")
+      .sort({ createdAt: -1 })
+      .skip((Number(page) - 1) * Number(limit))
+      .limit(Number(limit));
+
+    res.json({
+      settlements,
+      page: Number(page),
+      pages: Math.ceil(total / Number(limit)),
+      total,
+    });
+  } catch (error) {
+    console.error("Admin vendor settlements fetch error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Get all vendor monthly commission invoices
+// @route   GET /api/admin/commission-invoices
+// @access  Private/Admin
+router.get("/commission-invoices", protect, admin, async (req, res) => {
+  try {
+    const { vendorId, year, month, paymentStatus, page = 1, limit = 20 } = req.query;
+
+    const query = {
+      invoiceType: "VENDOR_COMMISSION_INVOICE",
+      status: { $ne: "cancelled" },
+    };
+
+    if (vendorId) query.vendor = vendorId;
+    if (year) query["billingPeriod.year"] = Number(year);
+    if (month) query["billingPeriod.month"] = Number(month);
+    if (paymentStatus) query.paymentStatus = paymentStatus;
+
+    const total = await Invoice.countDocuments(query);
+    const invoices = await Invoice.find(query)
+      .populate("vendor", "storeName businessName email phone gstNumber commissionRate commissionSource")
+      .sort({ "billingPeriod.year": -1, "billingPeriod.month": -1, createdAt: -1 })
+      .skip((Number(page) - 1) * Number(limit))
+      .limit(Number(limit));
+
+    res.json({
+      invoices,
+      page: Number(page),
+      pages: Math.ceil(total / Number(limit)),
+      total,
+    });
+  } catch (error) {
+    console.error("Admin commission invoices fetch error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Get single vendor commission invoice by ID
+// @route   GET /api/admin/commission-invoices/:id
+// @access  Private/Admin
+router.get("/commission-invoices/:id", protect, admin, async (req, res) => {
+  try {
+    const invoice = await Invoice.findById(req.params.id)
+      .populate("vendor", "storeName businessName email phone gstNumber commissionRate commissionSource address");
+    if (!invoice || invoice.invoiceType !== "VENDOR_COMMISSION_INVOICE") {
+      return res.status(404).json({ message: "Commission invoice not found" });
+    }
+    res.json(invoice);
+  } catch (error) {
+    console.error("Admin commission invoice detail error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Preview commission invoice HTML
+// @route   GET /api/admin/commission-invoices/:id/preview
+// @access  Private/Admin
+router.get("/commission-invoices/:id/preview", protect, admin, async (req, res) => {
+  try {
+    const invoice = await Invoice.findById(req.params.id);
+    if (!invoice || invoice.invoiceType !== "VENDOR_COMMISSION_INVOICE") {
+      return res.status(404).json({ message: "Commission invoice not found" });
+    }
+    const html = await renderCommissionInvoiceHtml(invoice);
+    res.setHeader("Content-Type", "text/html");
+    res.send(html);
+  } catch (error) {
+    console.error("Admin commission invoice preview error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Download commission invoice PDF
+// @route   GET /api/admin/commission-invoices/:id/download
+// @access  Private/Admin
+router.get("/commission-invoices/:id/download", protect, admin, async (req, res) => {
+  try {
+    const invoice = await Invoice.findById(req.params.id);
+    if (!invoice || invoice.invoiceType !== "VENDOR_COMMISSION_INVOICE") {
+      return res.status(404).json({ message: "Commission invoice not found" });
+    }
+    const pdf = await generateCommissionInvoicePdf(invoice);
+    const safeFilename = invoice.invoiceNumber.replace(/[\/\\:]/g, "-");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename=Commission-Invoice-${safeFilename}.pdf`);
+    res.send(pdf);
+  } catch (error) {
+    console.error("Admin commission invoice download error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Download monthly order annexure CSV
+// @route   GET /api/admin/commission-invoices/:id/annexure/download
+// @access  Private/Admin
+router.get("/commission-invoices/:id/annexure/download", protect, admin, async (req, res) => {
+  try {
+    const invoice = await Invoice.findById(req.params.id);
+    if (!invoice || invoice.invoiceType !== "VENDOR_COMMISSION_INVOICE") {
+      return res.status(404).json({ message: "Commission invoice not found" });
+    }
+    const csv = generateMonthlyOrderAnnexureCsv(invoice);
+    const safeFilename = invoice.invoiceNumber.replace(/[\/\\:]/g, "-");
+    res.setHeader("Content-Type", "text/csv");
+    res.setHeader("Content-Disposition", `attachment; filename=Monthly-Order-Annexure-${safeFilename}.csv`);
+    res.send(csv);
+  } catch (error) {
+    console.error("Admin commission annexure download error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Generate commission invoice(s) manually
+// @route   POST /api/admin/commission-invoices/generate
+// @access  Private/Admin
+router.post("/commission-invoices/generate", protect, admin, async (req, res) => {
+  try {
+    const { vendorId, year, month, force = false } = req.body;
+    if (!year || !month) {
+      return res.status(400).json({ message: "year and month are required" });
+    }
+
+    if (vendorId) {
+      const result = await generateMonthlyVendorCommissionInvoice({
+        vendorId,
+        year: Number(year),
+        month: Number(month),
+        force: Boolean(force),
+        isStagingPreview: Boolean(req.body.isStagingPreview),
+      });
+      return res.json({
+        message: result.invoice ? "Commission invoice generated successfully" : result.message,
+        invoice: result.invoice,
+        alreadyExisted: result.alreadyExisted,
+        eligibleOrdersCount: result.eligibleOrdersCount,
+      });
+    }
+
+    // Run for all vendors
+    const summary = await runMonthlyBillingForAllVendors({
+      year: Number(year),
+      month: Number(month),
+    });
+    res.json({
+      message: `Completed billing run for ${year}-${String(month).padStart(2, "0")}`,
+      summary,
+    });
+  } catch (error) {
+    console.error("Admin commission invoice generation error:", error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// @desc    Record payment / ledger adjustment against outstanding commission tax invoice
+// @route   POST /api/admin/commission-invoices/:id/adjust
+// @access  Private/Admin
+router.post("/commission-invoices/:id/adjust", protect, admin, async (req, res) => {
+  try {
+    const { amount, adjustmentType, target = "gst", method = "bank_transfer", reference = "", note = "" } = req.body;
+    if (!amount || Number(amount) <= 0) {
+      return res.status(400).json({ message: "amount must be a positive number" });
+    }
+
+    const updatedInvoice = await adjustInvoicePayment({
+      invoiceId: req.params.id,
+      amount: Number(amount),
+      adjustmentType: adjustmentType || "MONTHLY_INVOICE_ADJUSTMENT",
+      target,
+      method,
+      reference,
+      note,
+      adminId: req.user?._id,
+    });
+
+    res.json({
+      message: "Adjustment recorded successfully",
+      invoice: updatedInvoice,
+    });
+  } catch (error) {
+    console.error("Admin commission invoice adjustment error:", error);
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 });
 

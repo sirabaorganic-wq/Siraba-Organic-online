@@ -71,6 +71,7 @@ import client from "../../api/client";
 import { getDocumentViewUrl } from "../../utils/documentViewer";
 import VendorContactUpdateModal from "../../components/vendor/VendorContactUpdateModal";
 import LegalAgreementsSection from "../../components/vendor/legal/LegalAgreementsSection";
+import FinancialStatementsContent from "../../components/vendor/FinancialStatementsContent";
 
 // Sidebar Component
 const VendorSidebar = ({
@@ -90,6 +91,7 @@ const VendorSidebar = ({
     { id: "orders", label: "Orders", icon: Package },
     { id: "returns", label: "Returns", icon: RotateCcw },
     { id: "wallet", label: "Wallet & Earnings", icon: Wallet },
+    { id: "financial-statements", label: "Invoices & Statements", icon: FileText },
     { id: "shop", label: "Shop Settings", icon: Store },
     { id: "subscription", label: "Subscription", icon: Star },
     { id: "compliance", label: "Compliance", icon: FileCheck },
@@ -1111,10 +1113,24 @@ const OrdersContent = ({ orders, fetchOrders, updateOrderStatus }) => {
                   className="hover:bg-secondary/5 transition-colors"
                 >
                   <td className="px-6 py-5 text-sm font-medium text-primary">
-                    #{order._id.slice(-8)}
+                    <div>#{order._id.slice(-8)}</div>
+                    {order.order?.shippingAddress?.name && (
+                      <div className="text-[11px] text-text-secondary font-normal truncate max-w-[140px]" title={order.order.shippingAddress.name}>
+                        {order.order.shippingAddress.name}
+                      </div>
+                    )}
                   </td>
                   <td className="px-6 py-5 text-sm text-text-secondary font-light">
-                    {order.items?.length || 0} items
+                    <div className="font-medium text-text-primary text-xs truncate max-w-[220px]" title={order.items?.map(i => `${i.quantity}x ${i.name}`).join(', ')}>
+                      {order.items?.[0]?.name || `${order.items?.length || 0} items`}
+                      {order.items?.length > 1 && (
+                        <span className="text-[11px] text-accent ml-1 font-semibold">+{order.items.length - 1} more</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-text-secondary/70">
+                      {order.items?.reduce((sum, i) => sum + (i.quantity || 1), 0) || order.items?.length || 1} unit(s)
+                      {order.order?.shippingAddress?.city ? ` • ${order.order.shippingAddress.city}` : ''}
+                    </div>
                   </td>
                   <td className="px-6 py-5 text-sm font-medium text-primary">
                     ₹{order.subtotal}
@@ -1126,6 +1142,11 @@ const OrdersContent = ({ orders, fetchOrders, updateOrderStatus }) => {
                     <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200" title="Logistics handled by platform; ₹0 deducted from vendor">
                       ₹0 (Platform)
                     </span>
+                    {(order.selectedCourierName || order.courierName) && (
+                      <div className="text-[10px] text-text-secondary font-medium mt-1">
+                        {order.selectedCourierName || order.courierName}
+                      </div>
+                    )}
                   </td>
                   <td className="px-6 py-5 text-sm font-semibold text-emerald-600">
                     ₹{order.netAmount ?? (order.subtotal - (order.commission || 0))}
@@ -1181,23 +1202,23 @@ const OrdersContent = ({ orders, fetchOrders, updateOrderStatus }) => {
                             const url = window.URL.createObjectURL(blob);
                             const link = document.createElement("a");
                             link.href = url;
-                            link.download = `Vendor-Invoice-${order._id.slice(-8).toUpperCase()}.pdf`;
+                            link.download = `Vendor-Settlement-Statement-${order._id.slice(-8).toUpperCase()}.pdf`;
                             document.body.appendChild(link);
                             link.click();
                             document.body.removeChild(link);
                             window.URL.revokeObjectURL(url);
                           } catch (error) {
-                            console.error("Failed to download invoice:", error);
+                            console.error("Failed to download settlement statement:", error);
                             alert(
-                              "Failed to download invoice. Please try again.",
+                              "Failed to download settlement statement. Please try again.",
                             );
                           }
                         }}
                         className="text-primary text-xs font-bold uppercase tracking-wider hover:text-accent transition-colors hover:underline flex items-center gap-1"
-                        title="Download Invoice"
+                        title="Download Order Settlement Statement"
                       >
                         <FileText className="w-3 h-3" />
-                        Invoice
+                        Settlement
                       </button>
                     </div>
                   </td>
@@ -5834,6 +5855,9 @@ const VendorDashboard = () => {
               requestPayout={requestPayout}
               fetchWalletTransactions={fetchWalletTransactions}
             />
+          )}
+          {activeTab === "financial-statements" && (
+            <FinancialStatementsContent vendor={vendor} />
           )}
           {activeTab === "shop" && (
             <ShopSettingsContent

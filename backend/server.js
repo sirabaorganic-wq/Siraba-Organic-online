@@ -226,6 +226,8 @@ app.use("/api/payment", require("./routes/paymentRoutes"));
 app.use("/api/refunds", require("./routes/refundRoutes"));
 app.use("/api/gst", require("./routes/publicGSTRoutes"));
 app.use("/api/cache", require("./routes/cacheRoutes"));
+app.use("/api/shipping", require("./routes/shippingRoutes"));
+app.use("/api/v1/shipping", require("./routes/shippingRoutes"));
 app.use("/api/shiprocket", shiprocketRoutes);
 const shiprocketWebhookRoutes = require("./routes/shiprocketWebhookRoutes");
 app.use("/api/fulfillment/status", shiprocketWebhookRoutes);
@@ -246,10 +248,17 @@ app.get("/api/health", (req, res) => {
 
 const PORT = process.env.PORT || 5000;
 
+const { initMonthlyCommissionBillingCron } = require("./jobs/monthlyCommissionBillingJob");
+
 // Start server only after DB connection
 const startServer = async () => {
   try {
     await connectDB();
+    try {
+      initMonthlyCommissionBillingCron();
+    } catch (cronErr) {
+      console.warn("Monthly commission billing cron registration skipped:", cronErr.message);
+    }
     server.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
     });

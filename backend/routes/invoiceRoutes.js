@@ -8,8 +8,10 @@ const {
   getOrCreateCustomerInvoice,
   getOrCreateCustomerInvoiceForVendorOrder,
   getOrCreateCustomerInvoicesForOrder,
+  buildCustomerInvoicePreview,
 } = require("../services/invoiceService");
 const { getStateCode } = require("../utils/gstEngine");
+const { getPlatformCorporateDetails } = require("../config/platformCorporateConfig");
 const { protect } = require("../middleware/authMiddleware");
 const fs = require("fs").promises;
 const path = require("path");
@@ -119,11 +121,10 @@ const generateInvoiceHTML = async (order, invoice = null) => {
   const buyer = invoiceDoc.buyerSnapshot || {};
   const discount = invoiceDoc.discountSnapshot || {};
   const taxSnap = invoiceDoc.taxSnapshot || {};
+  const shippingSnap = invoiceDoc.shippingSnapshot || {};
 
-  const shippingPrice = totals.shippingPrice || 0;
+  const shippingPrice = totals.shippingPrice !== undefined ? totals.shippingPrice : (shippingSnap.shippingPrice || 0);
   const discountAmount = totals.discountAmount || 0;
-  const taxableSubtotal =
-    totals.taxableSubtotal !== undefined ? totals.taxableSubtotal : totals.subtotal;
   const grandTotal = totals.grandTotal || 0;
 
   const isInterState = taxSnap.isInterState ?? false;
@@ -134,32 +135,105 @@ const generateInvoiceHTML = async (order, invoice = null) => {
   const buyerStateCode = buyer.stateCode || getStateCode(buyerState) || "N/A";
   const sellerStateCode = seller.stateCode || getStateCode(seller.state) || "N/A";
 
+  // Shipping Tax Breakdown (18% inclusive)
+  const shippingGstRate = shippingSnap.gstRate !== undefined ? shippingSnap.gstRate : 18;
+  const shippingTaxableAmount = shippingSnap.taxableAmount !== undefined
+    ? shippingSnap.taxableAmount
+    : (shippingPrice > 0 ? Math.round((shippingPrice / (1 + shippingGstRate / 100)) * 100) / 100 : 0);
+  const shippingGstAmount = shippingSnap.gstAmount !== undefined
+    ? shippingSnap.gstAmount
+    : Math.max(0, Math.round((shippingPrice - shippingTaxableAmount) * 100) / 100);
+  const shippingCgstAmount = isInterState ? 0 : Math.round(shippingGstAmount / 2 * 100) / 100;
+  const shippingSgstAmount = isInterState ? 0 : Math.round((shippingGstAmount - shippingCgstAmount) * 100) / 100;
+  const shippingIgstAmount = isInterState ? shippingGstAmount : 0;
+
+  // Process 11-column Items
+  let totalItemsTaxable = 0;
+  let totalItemsCgst = 0;
+  let totalItemsSgst = 0;
+  let totalItemsIgst = 0;
+  let totalItemsTax = 0;
+
+  const items = (invoiceDoc.itemsSnapshot || []).map((item, index) => {
+    const unitPrice = item.unitPrice || 0;
+    const lineTotal = item.lineTotal || Math.round(unitPrice * (item.quantity || 1) * 100) / 100;
+    const itemTaxable = item.taxableAmount !== undefined ? item.taxableAmount : lineTotal;
+    const itemTax = item.taxAmount !== undefined ? item.taxAmount : 0;
+    const itemCgst = item.cgstAmount !== undefined ? item.cgstAmount : (isInterState ? 0 : Math.round(itemTax / 2 * 100) / 100);
+    const itemSgst = item.sgstAmount !== undefined ? item.sgstAmount : (isInterState ? 0 : Math.round((itemTax - itemCgst) * 100) / 100);
+    const itemIgst = item.igstAmount !== undefined ? item.igstAmount : (isInterState ? itemTax : 0);
+
+    totalItemsTaxable += itemTaxable;
+    totalItemsTax += itemTax;
+    totalItemsCgst += itemCgst;
+    totalItemsSgst += itemSgst;
+    totalItemsIgst += itemIgst;
+
+    return {
+      sNo: index + 1,
+      name: item.name,
+      sku: item.sku || "",
+      hsn: (item.hsnCode || item.hsn || "").trim() || "N/A",
+      hsnCode: (item.hsnCode || item.hsn || "").trim() || "N/A",
+      quantity: item.quantity,
+      listedPrice: `₹${unitPrice.toFixed(2)}`,
+      discount: item.discountAmount > 0 ? `₹${item.discountAmount.toFixed(2)}` : "—",
+      taxableAmount: `₹${itemTaxable.toFixed(2)}`,
+      taxRate: `${item.taxRate !== undefined ? item.taxRate : effectiveGstRate}%`,
+      cgstAmount: isInterState ? "—" : `₹${itemCgst.toFixed(2)}`,
+      sgstAmount: isInterState ? "—" : `₹${itemSgst.toFixed(2)}`,
+      igstAmount: isInterState ? `₹${itemIgst.toFixed(2)}` : "—",
+      total: `₹${lineTotal.toFixed(2)}`,
+    };
+  });
+
+  const grossItemsSubtotal = totals.subtotal || items.reduce((sum, it) => sum + (parseFloat(it.total.replace('₹', '')) || 0), 0);
+  const taxableSubtotal = Math.round(totalItemsTaxable * 100) / 100;
+
+  // Cumulative Tax (Products + Shipping)
+  const grandTaxableValue = Math.round((taxableSubtotal + shippingTaxableAmount) * 100) / 100;
+  const cumulativeCgst = Math.round((totalItemsCgst + shippingCgstAmount) * 100) / 100;
+  const cumulativeSgst = Math.round((totalItemsSgst + shippingSgstAmount) * 100) / 100;
+  const cumulativeIgst = Math.round((totalItemsIgst + shippingIgstAmount) * 100) / 100;
+  const cumulativeTotalTax = Math.round((cumulativeCgst + cumulativeSgst + cumulativeIgst) * 100) / 100;
+
+  // Platform Corporate Entity (Marketplace Facilitator / Brand) - Historical Snapshot Protected
+  const operatorSnap = invoiceDoc?.operatorSnapshot;
+  const docIssuanceDate = invoiceDoc?.issuedAt || invoiceDoc?.createdAt || order.createdAt;
+  const isPreview = invoiceDoc?.status === "preview" || invoiceDoc?.isStagingPreview || order?.isPreview;
+  const fallbackCorp = getPlatformCorporateDetails({ date: docIssuanceDate, isPreview });
+
   const invoiceData = {
     logoBase64,
     stampBase64,
-    // Seller details (Vendor as Seller)
-    companyName: seller.legalName || "Vendor Partner",
+
+    platformEntityName: operatorSnap?.tradeName || fallbackCorp.tradeName,
+    platformCorporateAddress: operatorSnap?.fullAddress || fallbackCorp.fullAddress,
+    platformGSTIN: operatorSnap?.gstin || fallbackCorp.gstin,
+    platformState: operatorSnap?.state || fallbackCorp.state,
+    platformStateCode: operatorSnap?.stateCode || fallbackCorp.stateCode,
+    platformEmail: operatorSnap?.email || fallbackCorp.email,
+    facilitatorName: seller.facilitatorName || fallbackCorp.tradeName,
+
+    // Actual Supplier Details (Vendor as Seller)
+    supplierName: seller.legalName || "Vendor Partner",
     tradeName:
       seller.tradeName && seller.tradeName !== seller.legalName
         ? seller.tradeName
         : "",
-    companyAddress: seller.address || "",
-    companyCityState: `${seller.city ? seller.city + ", " : ""}${seller.state || ""}${seller.postalCode ? " - " + seller.postalCode : ""}`,
-    sellerStateCode,
-    sellerGST: seller.gstin || null,
-    companyEmail: seller.email || "",
-    companyPhone: seller.phone || "",
-    facilitatorName: seller.facilitatorName || "Siraba Organic",
+    supplierAddress: seller.address || "Vendor Address",
+    supplierCityState: `${seller.city ? seller.city + ", " : ""}${seller.state || ""}${seller.postalCode ? " - " + seller.postalCode : ""}`,
+    supplierState: seller.state || "",
+    supplierStateCode: sellerStateCode,
+    supplierGSTIN: seller.gstin || null,
+    supplierEmail: seller.email || "",
+    supplierPhone: seller.phone || "",
 
     // Document Identity
     invoiceNumber: invoiceDoc.invoiceNumber,
     invoiceDate: new Date(invoiceDoc.issuedAt || invoiceDoc.createdAt).toLocaleDateString("en-IN"),
     orderId: order._id ? order._id.toString() : "N/A",
     orderShortId: order._id ? order._id.toString().slice(-8).toUpperCase() : "N/A",
-    vendorOrderShortId: invoiceDoc.vendorOrder
-      ? invoiceDoc.vendorOrder.toString().slice(-8).toUpperCase()
-      : null,
-    orderStatus: (order.status || "CONFIRMED").toUpperCase(),
     paymentMethod: order.paymentMethod || "Prepaid",
 
     // Buyer Destination
@@ -169,40 +243,44 @@ const generateInvoiceHTML = async (order, invoice = null) => {
     customerCountry: buyer.shippingAddress?.country || "India",
     customerPhone: buyer.phone || buyer.shippingAddress?.phone || "",
     buyerGST: buyer.gstin || null,
+    buyerState: buyerState || "N/A",
+    buyerStateCode,
 
     // Place of Supply
     placeOfSupply: `${buyerState || "N/A"} (State Code: ${buyerStateCode})`,
     supplyType: isInterState ? "Inter-State Supply (IGST)" : "Intra-State Supply (CGST + SGST)",
 
-    // Items
-    items: (invoiceDoc.itemsSnapshot || []).map((item) => ({
-      name: item.name,
-      sku: item.sku || "",
-      hsn: (item.hsnCode || item.hsn || "").trim() || "N/A",
-      hsnCode: (item.hsnCode || item.hsn || "").trim() || "N/A",
-      quantity: item.quantity,
-      price: `₹${(item.unitPrice || 0).toFixed(2)}`,
-      discount: item.discountAmount > 0 ? `₹${item.discountAmount.toFixed(2)}` : "—",
-      taxableAmount: `₹${(item.taxableAmount !== undefined ? item.taxableAmount : item.lineTotal).toFixed(2)}`,
-      taxRate: `${item.taxRate !== undefined ? item.taxRate : effectiveGstRate}%`,
-      total: `₹${(item.lineTotal || 0).toFixed(2)}`,
-    })),
+    // 11-column Items List
+    items,
 
-    // Financial Totals
-    subtotal: `₹${(totals.subtotal || 0).toFixed(2)}`,
+    // Shipping Breakdown
+    shippingPrice: shippingPrice > 0 ? `₹${shippingPrice.toFixed(2)}` : "Free",
+    shippingPriceRaw: shippingPrice,
+    hasShipping: shippingPrice > 0,
+    shippingTaxableAmount: `₹${shippingTaxableAmount.toFixed(2)}`,
+    shippingGstRate: `${shippingGstRate}%`,
+    shippingCgstAmount: isInterState ? "—" : `₹${shippingCgstAmount.toFixed(2)}`,
+    shippingSgstAmount: isInterState ? "—" : `₹${shippingSgstAmount.toFixed(2)}`,
+    shippingIgstAmount: isInterState ? `₹${shippingIgstAmount.toFixed(2)}` : "—",
+    shippingTotal: `₹${shippingPrice.toFixed(2)}`,
+
+    // Financial Reconciliation (GST-Inclusive Architecture)
+    subtotal: `₹${(grossItemsSubtotal || 0).toFixed(2)}`,
     hasDiscount: discountAmount > 0,
     discountAmount: `₹${discountAmount.toFixed(2)}`,
     couponCode: discount.couponCode || "",
     taxableSubtotal: `₹${taxableSubtotal.toFixed(2)}`,
+    grandTaxableValue: `₹${grandTaxableValue.toFixed(2)}`,
 
-    // Statutory GST Split
+    // Statutory GST Split (Cumulative embedded tax)
     isInterState,
     cgstRateDisplay: `${halfRate}%`,
     sgstRateDisplay: `${halfRate}%`,
     igstRateDisplay: `${effectiveGstRate}%`,
-    cgstAmount: `₹${(totals.cgstAmount || 0).toFixed(2)}`,
-    sgstAmount: `₹${(totals.sgstAmount || 0).toFixed(2)}`,
-    igstAmount: `₹${(totals.igstAmount || 0).toFixed(2)}`,
+    cgstAmount: `₹${cumulativeCgst.toFixed(2)}`,
+    sgstAmount: `₹${cumulativeSgst.toFixed(2)}`,
+    igstAmount: `₹${cumulativeIgst.toFixed(2)}`,
+    totalEmbeddedTax: `₹${cumulativeTotalTax.toFixed(2)}`,
 
     shipping: shippingPrice > 0 ? `₹${shippingPrice.toFixed(2)}` : "Free",
     grandTotal: `₹${grandTotal.toFixed(2)}`,
@@ -264,8 +342,11 @@ router.get("/:orderId/preview", protect, async (req, res) => {
     }
 
     const vendorOrderId = req.query.vendorOrderId || null;
+    const isFreshPreview = req.query.fresh === "true" || req.query.preview === "true";
     let invoiceDoc;
-    if (vendorOrderId) {
+    if (isFreshPreview) {
+      invoiceDoc = await buildCustomerInvoicePreview(order._id, vendorOrderId);
+    } else if (vendorOrderId) {
       invoiceDoc = await getOrCreateCustomerInvoiceForVendorOrder(vendorOrderId);
     } else {
       invoiceDoc = await getOrCreateCustomerInvoice(order._id);
@@ -304,8 +385,11 @@ router.get("/:orderId/download", protect, async (req, res) => {
     }
 
     const vendorOrderId = req.query.vendorOrderId || null;
+    const isFreshPreview = req.query.fresh === "true" || req.query.preview === "true";
     let invoiceDoc;
-    if (vendorOrderId) {
+    if (isFreshPreview) {
+      invoiceDoc = await buildCustomerInvoicePreview(order._id, vendorOrderId);
+    } else if (vendorOrderId) {
       invoiceDoc = await getOrCreateCustomerInvoiceForVendorOrder(vendorOrderId);
     } else {
       invoiceDoc = await getOrCreateCustomerInvoice(order._id);

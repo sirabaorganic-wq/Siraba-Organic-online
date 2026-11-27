@@ -46,6 +46,7 @@ import client from "../../api/client";
 import { downloadInvoice, previewInvoice } from "../../utils/invoiceUtils";
 import { History as HistoryIcon } from "lucide-react";
 import AdminLegalAgreementsSection from "../../components/vendor/legal/AdminLegalAgreementsSection";
+import AdminFinanceDocumentsContent from "../../components/admin/AdminFinanceDocumentsContent";
 
 const AdminDashboard = () => {
   const { isAdmin, logout } = useAuth();
@@ -1096,11 +1097,22 @@ const AdminDashboard = () => {
   const [dateFilter, setDateFilter] = useState("all"); // 'all' or 'today'
 
   const renderOrders = () => {
+    // 15-day cutoff for Recent Orders section
+    const fifteenDaysAgo = new Date();
+    fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
+    fifteenDaysAgo.setHours(0, 0, 0, 0);
+
     const filteredOrders = orders.filter((order) => {
+      const orderDate = new Date(order.createdAt);
+
+      // Strict rule: Do not display orders older than 15 days in Recent Orders
+      if (orderDate < fifteenDaysAgo) {
+        return false;
+      }
+
       if (dateFilter === "today") {
-        const orderDate = new Date(order.createdAt).toDateString();
         const today = new Date().toDateString();
-        return orderDate === today;
+        return orderDate.toDateString() === today;
       }
       return true;
     });
@@ -1111,7 +1123,7 @@ const AdminDashboard = () => {
           <div>
             <h2 className="text-xl font-bold text-primary">Recent Orders</h2>
             <p className="text-xs text-text-secondary mt-1">
-              Manage order workflow: Pending → Approved → Packed → Shipped
+              Showing orders from the last 15 days • Workflow: Pending → Approved → Packed → Shipped
             </p>
           </div>
           <div className="flex bg-secondary/5 rounded-sm p-1">
@@ -1122,7 +1134,7 @@ const AdminDashboard = () => {
                 : "text-text-secondary hover:text-primary"
                 }`}
             >
-              All Orders
+              Last 15 Days
             </button>
             <button
               onClick={() => setDateFilter("today")}
@@ -1416,6 +1428,8 @@ const AdminDashboard = () => {
                                             <div><span className="font-medium text-text-primary">Shipment ID:</span> {vo.shipmentId || 'N/A'}</div>
                                             <div><span className="font-medium text-text-primary">AWB Code:</span> {vo.awbCode ? <span className="font-bold text-green-700 font-mono">{vo.awbCode}</span> : <span className="text-amber-600">Pending</span>}</div>
                                             <div><span className="font-medium text-text-primary">Courier:</span> {vo.courierName || 'Pending'}</div>
+                                            <div><span className="font-medium text-text-primary">Customer Choice:</span> <span className="font-semibold text-primary">{vo.selectedCourierName ? `${vo.selectedCourierName} (${vo.selectedCourierCompanyId})` : 'Standard'}</span></div>
+                                            <div><span className="font-medium text-text-primary">Courier Status:</span> <span className="uppercase font-semibold text-indigo-700">{vo.courierAssignmentStatus || 'pending'}</span></div>
                                             <div><span className="font-medium text-text-primary">Fulfillment:</span> <span className="uppercase font-semibold">{vo.fulfillmentStatus || vo.status || 'pending'}</span></div>
                                             <div><span className="font-medium text-text-primary">Settlement:</span> <span className="uppercase font-semibold">{vo.settlementStatus || (vo.payoutStatus === 'completed' ? 'settled' : 'pending')}</span></div>
                                             <div><span className="font-medium text-text-primary">Payout:</span> <span className="uppercase font-semibold">{vo.payoutStatus || 'pending'}</span></div>
@@ -1433,6 +1447,11 @@ const AdminDashboard = () => {
                                           {vo.shipmentError?.message && (
                                             <div className="text-xs text-red-600 bg-red-50 p-2 rounded-sm border border-red-100 mt-2">
                                               <span className="font-bold">Error:</span> {vo.shipmentError.message}
+                                            </div>
+                                          )}
+                                          {vo.courierAssignmentFailureReason && (
+                                            <div className="text-xs text-amber-800 bg-amber-50 p-2 rounded-sm border border-amber-200 mt-2">
+                                              <span className="font-bold">Courier Notice:</span> {vo.courierAssignmentFailureReason}
                                             </div>
                                           )}
                                         </div>
@@ -1544,9 +1563,11 @@ const AdminDashboard = () => {
               })}
             </tbody>
           </table>
-          {orders.length === 0 && (
-            <div className="p-8 text-center text-text-secondary">
-              No orders found.
+          {filteredOrders.length === 0 && (
+            <div className="p-8 text-center text-text-secondary font-light">
+              {dateFilter === "today"
+                ? "No orders placed today."
+                : "No orders found in the last 15 days."}
             </div>
           )}
         </div>
@@ -7719,6 +7740,11 @@ const AdminDashboard = () => {
                 icon: ShieldCheck,
                 label: "Settlement Reconciliation",
               },
+              {
+                id: "finance",
+                icon: FileText,
+                label: "Finance Documents",
+              },
               { id: "returns", icon: RotateCcw, label: "Returns" },
               { id: "refunds", icon: HistoryIcon, label: "Audit Refunds" },
               { id: "b2b", icon: Truck, label: "B2B Portal" },
@@ -7802,6 +7828,7 @@ const AdminDashboard = () => {
         {activeTab === "blogs" && renderBlogs()}
         {activeTab === "payouts" && renderPayouts()}
         {activeTab === "reconciliation" && renderSettlementReconciliation()}
+        {activeTab === "finance" && <AdminFinanceDocumentsContent />}
         {activeTab === "coupons" && renderCoupons()}
         {activeTab === "content" && renderContent()}
         {activeTab === "reports" && renderReports()}

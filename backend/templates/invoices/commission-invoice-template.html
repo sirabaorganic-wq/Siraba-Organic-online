@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Platform Commission Tax Invoice - {{invoiceNumber}}</title>
+    <title>Vendor Commission Tax Invoice - {{invoiceNumber}}</title>
     <style>
       * {
         margin: 0;
@@ -12,16 +12,16 @@
       }
 
       @page {
-        size: A4;
+        size: A4 portrait;
         margin: 12mm 15mm;
       }
 
       body {
         font-family: "Helvetica Neue", Arial, sans-serif;
         background: #ffffff;
-        color: #2d3748;
+        color: #1a202c;
         font-size: 11px;
-        line-height: 1.4;
+        line-height: 1.45;
       }
 
       .invoice-container {
@@ -31,248 +31,238 @@
         position: relative;
       }
 
-      .accent-bar {
-        height: 5px;
-        background: linear-gradient(90deg, #1a4d2e 0%, #2e7d32 50%, #d97706 100%);
-        margin-bottom: 16px;
+      .doc-status-banner {
+        background: #fffbeb;
+        border: 1.5px dashed #d97706;
+        color: #92400e;
+        padding: 6px 12px;
+        margin-bottom: 12px;
+        border-radius: 4px;
+        text-align: center;
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: 0.5px;
       }
 
-      .header {
+      .top-banner {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+        padding-bottom: 4px;
+      }
+
+      .recipient-badge {
+        font-size: 11px;
+        font-weight: 700;
+        color: #1a202c;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+      }
+
+      /* Flipkart-style Dark Top Header */
+      .header-card {
+        background: #2b394a;
+        color: #ffffff;
+        border-radius: 4px;
+        padding: 16px 20px;
         display: flex;
         justify-content: space-between;
         align-items: flex-start;
-        margin-bottom: 16px;
-        padding-bottom: 12px;
-        border-bottom: 2px solid #e2e8f0;
+        margin-bottom: 18px;
       }
 
-      .seller-brand {
+      .brand-left {
         display: flex;
-        align-items: flex-start;
+        align-items: center;
         gap: 14px;
-        max-width: 60%;
       }
 
-      .logo {
-        width: 62px;
-        height: 62px;
+      .logo-img {
+        width: 58px;
+        height: 58px;
         object-fit: contain;
+        background: #ffffff;
+        padding: 3px;
+        border-radius: 4px;
       }
 
-      .seller-info .seller-badge {
-        display: inline-block;
-        background: #e8f5e9;
-        color: #1a4d2e;
-        font-size: 8px;
+      .brand-title {
+        font-size: 22px;
         font-weight: 800;
-        letter-spacing: 0.8px;
+        color: #ffffff;
+        letter-spacing: -0.5px;
+      }
+
+      .brand-subtitle {
+        font-size: 10px;
+        color: #94a3b8;
+        font-weight: 600;
         text-transform: uppercase;
-        padding: 2px 7px;
-        border-radius: 3px;
+        letter-spacing: 1px;
+      }
+
+      .billed-from-box {
+        text-align: right;
+        max-width: 55%;
+        font-size: 10px;
+        line-height: 1.45;
+        color: #e2e8f0;
+      }
+
+      .billed-from-title {
+        font-size: 11px;
+        font-weight: 800;
+        color: #ffffff;
+        letter-spacing: 0.8px;
+        margin-bottom: 3px;
+        text-transform: uppercase;
+      }
+
+      .center-doc-title {
+        text-align: center;
+        margin: 10px 0 16px;
+      }
+
+      .center-doc-title h1 {
+        font-size: 18px;
+        font-weight: 800;
+        color: #0f172a;
+        letter-spacing: 0.5px;
+      }
+
+      /* Billed To and Meta Block */
+      .parties-section {
+        display: grid;
+        grid-template-columns: 1.25fr 0.75fr;
+        gap: 20px;
+        margin-bottom: 18px;
+        border-bottom: 1px solid #e2e8f0;
+        padding-bottom: 14px;
+      }
+
+      .billed-to-box {
+        font-size: 11px;
+        line-height: 1.5;
+        color: #1e293b;
+      }
+
+      .billed-to-title {
+        font-size: 11px;
+        font-weight: 800;
+        color: #0f172a;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
         margin-bottom: 4px;
       }
 
-      .seller-info h1 {
-        font-size: 19px;
-        color: #1a4d2e;
-        font-weight: 800;
-        line-height: 1.2;
-        margin-bottom: 2px;
-      }
-
-      .seller-address {
-        color: #4a5568;
-        font-size: 10px;
-        line-height: 1.4;
-      }
-
-      .gst-box {
-        display: inline-block;
-        background: #f0fdf4;
-        border: 1px solid #86efac;
-        padding: 3px 8px;
-        border-radius: 4px;
-        margin-top: 5px;
-        font-size: 10.5px;
-      }
-
-      .gst-box strong {
-        color: #166534;
-      }
-
-      .invoice-meta {
+      .meta-box {
         text-align: right;
-      }
-
-      .doc-title {
-        font-size: 13px;
-        color: #718096;
-        font-weight: 700;
-        letter-spacing: 1.5px;
-      }
-
-      .inv-number {
-        font-size: 19px;
-        color: #1a4d2e;
-        font-weight: 800;
-        margin: 2px 0 5px;
-        font-family: monospace;
-      }
-
-      .meta-row {
-        font-size: 10px;
-        color: #4a5568;
-        margin: 2px 0;
-      }
-
-      .detail-cards {
-        display: grid;
-        grid-template-columns: 1.2fr 1fr 0.8fr;
-        gap: 12px;
-        margin-bottom: 16px;
-      }
-
-      .card {
-        background: #f8fafc;
-        padding: 11px;
-        border-radius: 5px;
-        border-left: 3px solid #1a4d2e;
-      }
-
-      .card h3 {
-        font-size: 9px;
-        color: #718096;
-        text-transform: uppercase;
-        letter-spacing: 0.8px;
-        margin-bottom: 5px;
-        font-weight: 700;
-      }
-
-      .card p {
-        font-size: 10.5px;
-        color: #2d3748;
-        line-height: 1.4;
-        margin: 2px 0;
-      }
-
-      .card .highlight {
-        color: #1a4d2e;
-        font-weight: 700;
-        font-size: 11.5px;
-      }
-
-      .items-section {
-        margin-bottom: 16px;
-      }
-
-      .section-title {
         font-size: 11px;
-        font-weight: 700;
-        color: #1a4d2e;
-        text-transform: uppercase;
-        letter-spacing: 0.8px;
-        margin-bottom: 6px;
+        line-height: 1.6;
       }
 
-      table {
+      .qr-placeholder {
+        display: inline-block;
+        width: 65px;
+        height: 65px;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        margin-top: 6px;
+        padding: 4px;
+      }
+
+      /* SAC Service Table */
+      .service-table {
         width: 100%;
         border-collapse: collapse;
+        margin-bottom: 14px;
       }
 
-      thead th {
-        background: #1a4d2e;
-        color: #ffffff;
-        font-size: 9px;
+      .service-table th {
+        background: #f1f5f9;
+        color: #1e293b;
+        border: 1px solid #cbd5e1;
+        padding: 8px 8px;
+        font-size: 9.5px;
         font-weight: 700;
         text-transform: uppercase;
-        letter-spacing: 0.6px;
-        padding: 7px 8px;
+        letter-spacing: 0.5px;
       }
 
-      tbody td {
+      .service-table td {
+        border: 1px solid #cbd5e1;
         padding: 9px 8px;
         font-size: 10.5px;
-        border-bottom: 1px solid #e2e8f0;
+        color: #1e293b;
       }
 
       .text-center { text-align: center; }
       .text-right { text-align: right; }
+      .font-bold { font-weight: 700; }
 
-      .totals-container {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 16px;
+      .words-section {
+        margin-bottom: 10px;
+        font-size: 11px;
+        color: #0f172a;
+      }
+
+      .statutory-note {
+        font-size: 11px;
+        font-weight: 600;
+        color: #1e293b;
         margin-bottom: 16px;
       }
 
-      .words-container {
-        flex: 1;
+      /* Commercial Reconciliation Box */
+      .reconciliation-card {
         background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 5px;
-        padding: 10px 12px;
-        font-size: 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 4px;
+        padding: 12px 14px;
+        margin-bottom: 18px;
       }
 
-      .totals-box {
-        width: 250px;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 5px;
-        padding: 10px 12px;
-      }
-
-      .total-row {
+      .reconciliation-title {
+        font-size: 11px;
+        font-weight: 800;
+        color: #0f172a;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        border-bottom: 1px solid #e2e8f0;
+        padding-bottom: 6px;
+        margin-bottom: 8px;
         display: flex;
         justify-content: space-between;
-        padding: 3px 0;
+      }
+
+      .recon-table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      .recon-table td {
+        padding: 4px 6px;
         font-size: 10.5px;
-        color: #4a5568;
+        color: #334155;
       }
 
-      .total-row.tax-component {
-        color: #1a4d2e;
-        font-weight: 600;
-      }
-
-      .total-row.grand {
-        border-top: 2px solid #1a4d2e;
-        margin-top: 5px;
-        padding-top: 6px;
-        font-size: 12.5px;
+      .recon-table tr.total-recon-row td {
+        border-top: 2px solid #0f172a;
         font-weight: 800;
-        color: #1a4d2e;
-      }
-
-      .sac-notice {
-        margin-top: 8px;
-        font-size: 9px;
-        color: #718096;
-        line-height: 1.4;
-        border-top: 1px dashed #cbd5e0;
+        font-size: 11.5px;
+        color: #b91c1c;
         padding-top: 6px;
       }
 
-      .footer {
-        border-top: 1px solid #e2e8f0;
-        padding-top: 12px;
-        margin-top: 12px;
-      }
-
-      .footer-disclaimer {
-        font-size: 9px;
-        color: #718096;
-        line-height: 1.4;
-        text-align: center;
-        margin-bottom: 12px;
-      }
-
-      .signatory-row {
+      /* Signatory block */
+      .signatory-container {
         display: flex;
         justify-content: space-between;
         align-items: flex-end;
-        padding: 0 6px;
+        margin-top: 14px;
+        padding: 6px 4px;
+        page-break-inside: avoid;
       }
 
       .sig-box {
@@ -282,214 +272,313 @@
         align-items: flex-end;
       }
 
-      .sig-title {
-        font-size: 9.5px;
-        color: #1a4d2e;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.8px;
-        margin-bottom: 2px;
-      }
-
-      .stamp-container {
-        margin: 2px 0 3px;
-        display: flex;
-        justify-content: flex-end;
-      }
-
       .stamp-img {
-        width: 76px;
+        width: 78px;
         height: auto;
         max-height: 95px;
         object-fit: contain;
         mix-blend-mode: multiply;
         display: block;
+        margin: 2px 0 3px;
       }
 
-      .sig-behalf {
-        font-size: 9px;
-        font-weight: 600;
-        color: #4a5568;
-        margin-bottom: 2px;
+      /* Annexure Page Break */
+      .page-break {
+        page-break-before: always;
       }
 
-      .sig-disclaimer {
-        font-size: 8px;
-        color: #718096;
-        line-height: 1.35;
-        max-width: 220px;
-        text-align: right;
+      .annexure-title {
+        font-size: 13px;
+        font-weight: 800;
+        color: #0f172a;
+        text-transform: uppercase;
+        letter-spacing: 0.8px;
+        margin: 16px 0 8px;
+        border-bottom: 2px solid #2b394a;
+        padding-bottom: 4px;
+      }
+
+      .annexure-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 9.5px;
+      }
+
+      .annexure-table th {
+        background: #2b394a;
+        color: #ffffff;
+        padding: 6px 5px;
+        font-size: 8.5px;
+        font-weight: 700;
+        text-transform: uppercase;
+        border: 1px solid #475569;
+      }
+
+      .annexure-table td {
+        padding: 6px 5px;
+        border: 1px solid #cbd5e1;
+        color: #1e293b;
       }
     </style>
   </head>
   <body>
     <div class="invoice-container">
-      <div class="accent-bar"></div>
+      <div class="top-banner">
+        <div></div>
+        <div class="recipient-badge">Original For Recipient</div>
+      </div>
 
-      <!-- Header: Siraba as Service Supplier -->
-      <div class="header">
-        <div class="seller-brand">
+      {{#if isStagingPreview}}
+      <div class="doc-status-banner">
+        ⚠️ NON-ISSUED STAGING AUDIT PREVIEW — NOT A VALID LEGAL TAX INVOICE (SUPPLIER GST REGISTRATION OR SAC PENDING FINAL STATUTORY SIGN-OFF)
+      </div>
+      {{/if}}
+
+      <!-- Flipkart-Style Header Card -->
+      <div class="header-card">
+        <div class="brand-left">
           {{#if logoBase64}}
           <img
             src="data:image/png;base64,{{logoBase64}}"
             alt="Siraba Organic"
-            class="logo"
+            class="logo-img"
           />
           {{/if}}
-          <div class="seller-info">
-            <span class="seller-badge">PLATFORM OPERATOR / SERVICE PROVIDER</span>
-            <h1>{{facilitatorLegalName}}</h1>
-            <div class="seller-address">
-              {{facilitatorAddress}}<br />
-              {{facilitatorCityState}} (State Code: {{facilitatorStateCode}})<br />
-              support@sirabaorganic.com • https://sirabaorganic.com
-            </div>
-            <div class="gst-box">
-              <strong>GSTIN:</strong> {{facilitatorGSTIN}}
-            </div>
+          <div>
+            <div class="brand-title">Siraba Organic</div>
+            <div class="brand-subtitle">Platform Marketplace Operator</div>
           </div>
         </div>
 
-        <div class="invoice-meta">
-          <div class="doc-title">B2B TAX INVOICE</div>
-          <div class="inv-number">{{invoiceNumber}}</div>
-          <div class="meta-row"><strong>Invoice Date:</strong> {{invoiceDate}}</div>
-          <div class="meta-row"><strong>Transaction:</strong> Marketplace Commission</div>
-          {{#if vendorOrderShortId}}
-          <div class="meta-row"><strong>Sub-Order:</strong> #{{vendorOrderShortId}}</div>
-          {{/if}}
+        <div class="billed-from-box">
+          <div class="billed-from-title">BILLED FROM:</div>
+          <div style="font-weight: 700; color: #ffffff;">{{facilitatorLegalName}}</div>
+          <div>{{facilitatorAddress}}</div>
+          <div>{{facilitatorCityState}}</div>
+          <div>Tel: +91 99066 93633 • Email ID: {{facilitatorEmail}}</div>
+          <div><strong>GSTIN:</strong> {{facilitatorGSTIN}}</div>
+          <div><strong>PAN:</strong> {{facilitatorPAN}} • <strong>CIN:</strong> {{facilitatorCIN}}</div>
         </div>
       </div>
 
-      <!-- Detail Cards -->
-      <div class="detail-cards">
-        <div class="card">
-          <h3>Billed Merchant Partner</h3>
-          <p class="highlight">{{vendorLegalName}}</p>
-          {{#if vendorTradeName}}<p style="font-size: 10px; color: #4a5568;">{{vendorTradeName}}</p>{{/if}}
-          <p>{{vendorAddress}}</p>
-          <p>{{vendorCityState}}</p>
-          {{#if vendorGSTIN}}
-          <p style="margin-top: 4px; color: #166534; font-weight: 700;">
-            ✓ GSTIN: {{vendorGSTIN}}
-          </p>
-          {{/if}}
+      <!-- Center Title -->
+      <div class="center-doc-title">
+        <h1>Commission/Tax Invoice</h1>
+      </div>
+
+      <!-- Parties and Metadata -->
+      <div class="parties-section">
+        <div class="billed-to-box">
+          <div class="billed-to-title">BILLED TO:</div>
+          <div><strong>Display Name:</strong> {{vendorTradeName}}</div>
+          <div><strong>Business Name:</strong> {{vendorLegalName}}</div>
+          <div><strong>Address:</strong> {{vendorAddress}}</div>
+          <div>{{vendorCityState}}</div>
+          <div><strong>Place of Supply/State Code:</strong> {{placeOfSupply}}</div>
+          {{#if vendorPhone}}<div><strong>Tel:</strong> {{vendorPhone}}</div>{{/if}}
+          {{#if vendorEmail}}<div><strong>Email ID:</strong> {{vendorEmail}}</div>{{/if}}
+          <div><strong>GSTIN:</strong> {{#if vendorGSTIN}}{{vendorGSTIN}}{{else}}Unregistered{{/if}}</div>
+          {{#if vendorPAN}}<div><strong>PAN:</strong> {{vendorPAN}}</div>{{/if}}
         </div>
 
-        <div class="card">
-          <h3>Service & Supply Details</h3>
-          <p><strong>Place of Supply:</strong></p>
-          <p class="highlight">{{placeOfSupply}}</p>
-          <p style="margin-top: 4px;"><strong>Supply Type:</strong> {{supplyType}}</p>
-          <p><strong>Classification:</strong> SAC 998311 (E-Commerce Facilitation)</p>
-        </div>
-
-        <div class="card">
-          <h3>Commercial Settlement</h3>
-          <p class="highlight">Merchant Facilitation</p>
-          <p>Agreed Rate: <strong>{{commissionRate}}%</strong></p>
-          <p style="font-size: 10px; color: #718096; margin-top: 3px;">Auto-settled via marketplace settlement ledger</p>
+        <div class="meta-box">
+          <div><strong>Invoice Date:</strong> {{invoiceDate}}</div>
+          <div><strong>Invoice #:</strong> <span style="font-family: monospace; font-size: 12px; font-weight: 800;">{{invoiceNumber}}</span></div>
+          <div><strong>Billing Period:</strong> {{billingPeriod}}</div>
+          <div class="qr-placeholder">
+            <svg viewBox="0 0 100 100" style="width: 100%; height: 100%;">
+              <rect width="100" height="100" fill="#f8fafc" />
+              <path d="M10,10 h30 v30 h-30 z M60,10 h30 v30 h-30 z M10,60 h30 v30 h-30 z M20,20 h10 v10 h-10 z M70,20 h10 v10 h-10 z M20,70 h10 v10 h-10 z M45,15 h10 v10 h-10 z M15,45 h10 v10 h-10 z M45,45 h10 v10 h-10 z M65,45 h25 v10 h-25 z M45,65 h10 v25 h-10 z M65,65 h10 v10 h-10 z M80,80 h10 v10 h-10 z" fill="#1e293b" />
+            </svg>
+          </div>
         </div>
       </div>
 
-      <!-- Items Section -->
-      <div class="items-section">
-        <div class="section-title">Facilitation Services Rendered</div>
-        <table>
+      <!-- Flipkart SAC Table -->
+      <table class="service-table">
+        <thead>
+          <tr>
+            <th style="width: 15%; text-align: left;">Service Accounting Codes</th>
+            <th style="width: 37%; text-align: left;">Description</th>
+            <th style="width: 16%;" class="text-right">Net Taxable Value (Rs.)</th>
+            {{#if isInterState}}
+            <th style="width: 10%;" class="text-center">IGST Rate (%)</th>
+            <th style="width: 11%;" class="text-right">IGST Amount (Rs.)</th>
+            {{else}}
+            <th style="width: 10%;" class="text-center">CGST/SGST (%)</th>
+            <th style="width: 11%;" class="text-right">Tax Amount (Rs.)</th>
+            {{/if}}
+            <th style="width: 11%;" class="text-right">Total (Rs.)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="font-bold" style="font-family: monospace;">{{sacCode}}</td>
+            <td>
+              <div class="font-bold">Marketplace Facilitation & Commission Services</div>
+              <div style="font-size: 9px; color: #64748b; margin-top: 2px;">
+                Platform intermediation fee • Agreed Plan Rate: {{commissionRate}}% ({{rateSource}}) • Period: {{billingPeriod}}
+              </div>
+            </td>
+            <td class="text-right font-bold">{{taxableValue}}</td>
+            {{#if isInterState}}
+            <td class="text-center">18.0</td>
+            <td class="text-right">{{igstAmount}}</td>
+            {{else}}
+            <td class="text-center">9.0 + 9.0</td>
+            <td class="text-right">{{totalTax}}</td>
+            {{/if}}
+            <td class="text-right font-bold">{{grandTotal}}</td>
+          </tr>
+          <!-- Table Subtotal Row -->
+          <tr style="background: #f8fafc; font-weight: 700;">
+            <td colspan="2" class="text-right" style="text-transform: uppercase;">Total</td>
+            <td class="text-right font-bold">{{taxableValue}}</td>
+            {{#if isInterState}}
+            <td></td>
+            <td class="text-right font-bold">{{igstAmount}}</td>
+            {{else}}
+            <td></td>
+            <td class="text-right font-bold">{{totalTax}}</td>
+            {{/if}}
+            <td class="text-right font-bold">{{grandTotal}}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <!-- Amount in Words -->
+      <div class="words-section">
+        <strong>Total Amount (in words):</strong> {{amountInWords}}
+      </div>
+
+      <!-- Statutory Reverse Charge Note -->
+      <div class="statutory-note">
+        Note :- Whether the tax is payable on reverse charge: No
+      </div>
+
+      <!-- Marketplace Deductions & Settlement Reconciliation Section -->
+      <div class="reconciliation-card">
+        <div class="reconciliation-title">
+          <span>Order Settlement Reconciliation & Payment Summary</span>
+          <span style="font-size: 10px; color: #475569; font-weight: 700;">STATUS: {{paymentStatus}}</span>
+        </div>
+        <table class="recon-table">
           <thead>
-            <tr>
-              <th style="width: 44%;">SERVICE DESCRIPTION</th>
-              <th class="text-center" style="width: 14%;">SAC CODE</th>
-              <th class="text-center" style="width: 8%;">QTY</th>
-              <th class="text-right" style="width: 12%;">RATE</th>
-              <th class="text-right" style="width: 12%;">TAXABLE VALUE</th>
-              <th class="text-center" style="width: 8%;">GST%</th>
-              <th class="text-right" style="width: 12%;">TOTAL</th>
+            <tr style="border-bottom: 1px solid #cbd5e1; font-weight: 700; font-size: 9.5px; color: #475569;">
+              <th style="text-align: left; padding: 4px 6px;">Particulars</th>
+              <th style="text-align: right; padding: 4px 6px; width: 140px;">Amount (INR)</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>
-                <div style="font-weight: 700; color: #1a202c;">Platform Facilitation & Marketplace Support Services</div>
-                <div style="font-size: 9.5px; color: #718096; margin-top: 2px;">
-                  Facilitation fee for order consignment execution • SAC: 998311
-                </div>
-              </td>
-              <td class="text-center" style="font-weight: 700; color: #1a4d2e; font-family: monospace;">
-                998311
-              </td>
-              <td class="text-center">1</td>
-              <td class="text-right">{{commissionRate}}%</td>
-              <td class="text-right" style="font-weight: 600;">{{taxableValue}}</td>
-              <td class="text-center">18%</td>
-              <td class="text-right" style="font-weight: 700; color: #1a4d2e;">{{subtotal}}</td>
+              <td>Commission Principal Invoiced (Platform Service Taxable Base)</td>
+              <td class="text-right font-bold">{{commissionPrincipalAmount}}</td>
+            </tr>
+            <tr>
+              <td>Applicable Service GST Invoiced (18% Charged Extra)</td>
+              <td class="text-right font-bold">{{commissionGSTAmount}}</td>
+            </tr>
+            <tr style="border-top: 1px dashed #cbd5e1; font-weight: 700;">
+              <td>Total Commission Tax Invoice Amount</td>
+              <td class="text-right font-bold">{{grandTotal}}</td>
+            </tr>
+            <tr>
+              <td style="color: #15803d;">Less: Commission Principal Already Deducted at Order Settlement</td>
+              <td class="text-right font-bold" style="color: #15803d;">-{{commissionPrincipalAdjusted}}</td>
+            </tr>
+            <tr>
+              <td>Commission Principal Outstanding</td>
+              <td class="text-right font-bold">{{commissionPrincipalOutstanding}}</td>
+            </tr>
+            <tr>
+              <td>GST Amount Already Adjusted / Collected</td>
+              <td class="text-right font-bold" style="color: #15803d;">-{{commissionGSTAdjusted}}</td>
+            </tr>
+            <tr>
+              <td style="color: #b91c1c; font-weight: 600;">GST Outstanding (Payable by Vendor)</td>
+              <td class="text-right font-bold" style="color: #b91c1c;">{{commissionGSTOutstanding}}</td>
+            </tr>
+            <tr class="total-recon-row">
+              <td>Total Outstanding Obligation Payable</td>
+              <td class="text-right">{{totalOutstandingAmount}}</td>
             </tr>
           </tbody>
         </table>
+        <div style="font-size: 8.5px; color: #64748b; margin-top: 6px; line-height: 1.4;">
+          * Note: Platform commission principal was deducted from gross item proceeds during order settlement. GST is invoiced extra under statutory rules and remains payable to platform for tax remittance.
+        </div>
       </div>
 
-      <!-- Financial Totals -->
-      <div class="totals-container">
-        <div class="words-container">
-          <strong style="color: #1a4d2e;">Invoice Amount in Words:</strong>
-          <p style="font-weight: 600; color: #1a202c; margin-top: 2px;">{{amountInWords}}</p>
-          <div class="sac-notice">
-            * <strong>Statutory Service Notice:</strong> This document represents B2B billing for Marketplace Platform Facilitation Services under SAC 998311 carrying 18% GST. Registered vendor recipient may claim Input Tax Credit (ITC) subject to Section 16 of the CGST Act.
-          </div>
+      <!-- Signatory Block -->
+      <div class="signatory-container">
+        <div style="font-size: 9.5px; color: #64748b; line-height: 1.4;">
+          E. and O.E.<br />
+          <strong>{{facilitatorLegalName}}</strong><br />
+          <span style="font-size: 8.5px;">E-Commerce Platform Facilitator (Sec 79 IT Act)</span>
         </div>
 
-        <div class="totals-box">
-          <div class="total-row">
-            <span>Taxable Service Fee</span>
-            <span>{{taxableValue}}</span>
+        <div class="sig-box">
+          <div style="font-size: 9.5px; color: #0f172a; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">
+            For Siraba Organic Private Limited
           </div>
-
-          {{#if isInterState}}
-          <div class="total-row tax-component">
-            <span>Integrated GST (IGST @ 18%)</span>
-            <span>{{igstAmount}}</span>
-          </div>
-          {{else}}
-          <div class="total-row tax-component">
-            <span>Central GST (CGST @ 9%)</span>
-            <span>{{cgstAmount}}</span>
-          </div>
-          <div class="total-row tax-component">
-            <span>State GST (SGST @ 9%)</span>
-            <span>{{sgstAmount}}</span>
-          </div>
+          {{#if stampBase64}}
+          <img
+            src="data:image/png;base64,{{stampBase64}}"
+            alt="Authorized Signatory Stamp"
+            class="stamp-img"
+          />
           {{/if}}
-
-          <div class="total-row grand">
-            <span>TOTAL PAYABLE</span>
-            <span>{{grandTotal}}</span>
-          </div>
+          <div style="font-size: 9px; font-weight: 700; color: #1e293b;">Authorized Signatory</div>
+          <div style="font-size: 8px; color: #64748b;">Electronically generated document</div>
         </div>
       </div>
 
-      <!-- Footer & Declarations -->
-      <div class="footer">
-        <div class="footer-disclaimer">
-          Tax Invoice issued by Siraba Organic for e-commerce facilitation and marketplace technology services rendered under the Master Vendor Marketplace Agreement.
-        </div>
+      {{#if orderAnnexure}}
+      <!-- Page Break for Order Annexure -->
+      <div class="page-break"></div>
 
-        <div class="signatory-row">
-          <div style="font-size: 9.5px; color: #718096;">
-            Service Provider: <strong>{{facilitatorLegalName}}</strong><br />
-            <span style="font-size: 8.5px;">E-Commerce Platform Operator (Sec 79 IT Act)</span>
-          </div>
-          <div class="sig-box">
-            <div class="sig-title">AUTHORIZED SIGNATORY</div>
-            {{#if stampBase64}}
-            <div class="stamp-container">
-              <img src="data:image/png;base64,{{stampBase64}}" alt="Siraba Organic Authorized Stamp" class="stamp-img" />
-            </div>
-            {{/if}}
-            <div class="sig-behalf">For SIRABA ORGANIC</div>
-            <div class="sig-disclaimer">This is an electronically generated invoice and does not require a physical signature.</div>
-          </div>
-        </div>
+      <div class="top-banner" style="margin-top: 10px;">
+        <div style="font-size: 11px; font-weight: 700; color: #0f172a;">ANNEXURE TO INVOICE #{{invoiceNumber}}</div>
+        <div class="recipient-badge">Monthly Order Statement</div>
       </div>
+
+      <div class="annexure-title">
+        Order-Wise Commission & GST Reconciliation Annexure ({{billingPeriod}})
+      </div>
+
+      <table class="annexure-table">
+        <thead>
+          <tr>
+            <th style="width: 4%;" class="text-center">#</th>
+            <th style="width: 14%;">Sub-Order #</th>
+            <th style="width: 10%;">Order Date</th>
+            <th style="width: 10%;">Delivered</th>
+            <th style="width: 12%;" class="text-right">Sales Base (₹)</th>
+            <th style="width: 7%;" class="text-center">Rate</th>
+            <th style="width: 11%;" class="text-right">Commission (₹)</th>
+            <th style="width: 10%;" class="text-right">GST (18%) (₹)</th>
+            <th style="width: 12%;" class="text-right">Net Remittance</th>
+            <th style="width: 10%;" class="text-center">Deducted?</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{#each orderAnnexure}}
+          <tr>
+            <td class="text-center">{{this.index}}</td>
+            <td class="font-bold">#{{this.orderNumber}}</td>
+            <td>{{this.orderDate}}</td>
+            <td>{{this.deliveredDate}}</td>
+            <td class="text-right font-bold">{{this.subtotal}}</td>
+            <td class="text-center">{{this.commissionRate}}%</td>
+            <td class="text-right font-bold" style="color: #0f172a;">{{this.commissionAmount}}</td>
+            <td class="text-right">{{this.gstAmount}}</td>
+            <td class="text-right font-bold" style="color: #15803d;">{{this.netAmount}}</td>
+            <td class="text-center" style="font-size: 8.5px; font-weight: 600; color: #166534;">{{this.commissionAlreadyDeducted}}</td>
+          </tr>
+          {{/each}}
+        </tbody>
+      </table>
+      {{/if}}
     </div>
   </body>
 </html>

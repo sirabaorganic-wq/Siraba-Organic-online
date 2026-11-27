@@ -59,7 +59,9 @@ const orderSchema = mongoose.Schema(
       sgst: { type: Number, default: 0 },
       igst: { type: Number, default: 0 },
       totalTax: { type: Number, default: 0 },
+      pricingModel: { type: String, enum: ["GST_INCLUSIVE", "GST_EXCLUSIVE"], default: "GST_INCLUSIVE" },
     },
+    pricingModel: { type: String, enum: ["GST_INCLUSIVE", "GST_EXCLUSIVE"], default: "GST_INCLUSIVE" },
 
     // ── Razorpay Payment State Machine ─────────────────────────────────────
     // Tracks the payment lifecycle independently of order fulfillment status.

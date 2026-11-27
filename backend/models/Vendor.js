@@ -114,6 +114,16 @@ const walletTransactionSchema = mongoose.Schema({
       "enterprise_commitment_adjustment",
       "vendor_earning",
       "vendor_payout",
+      "PLATFORM_COMMISSION",
+      "PLATFORM_COMMISSION_GST",
+      "COMMISSION_REVERSAL",
+      "COMMISSION_GST_REVERSAL",
+      "MONTHLY_INVOICE_ADJUSTMENT",
+      "platform_commission",
+      "platform_commission_gst",
+      "commission_reversal",
+      "commission_gst_reversal",
+      "monthly_invoice_adjustment",
     ],
     required: true,
   },
@@ -121,6 +131,9 @@ const walletTransactionSchema = mongoose.Schema({
   description: { type: String },
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
   vendorOrderId: { type: mongoose.Schema.Types.ObjectId, ref: "VendorOrder" },
+  invoiceId: { type: mongoose.Schema.Types.ObjectId, ref: "Invoice" },
+  invoiceNumber: { type: String },
+  billingPeriod: { type: String },
   idempotencyKey: { type: String },
   payoutReference: { type: String },
   paymentMethod: { type: String },
@@ -477,6 +490,18 @@ const vendorSchema = mongoose.Schema(
 
     // Commission & Pricing
     commissionRate: { type: Number, default: 10 }, // Percentage commission
+    commissionSource: {
+      type: String,
+      enum: ["admin", "package"],
+      default: "admin",
+    },
+    commissionConfigSnapshot: {
+      source: { type: String, enum: ["admin", "package"], default: "admin" },
+      rate: { type: Number, default: 10 },
+      plan: { type: String },
+      updatedAt: { type: Date, default: Date.now },
+      updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    },
     pricingTier: {
       type: String,
       enum: ["standard", "premium", "enterprise"],

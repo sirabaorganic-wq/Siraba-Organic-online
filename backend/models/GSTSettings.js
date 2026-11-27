@@ -61,6 +61,28 @@ const gstSettingsSchema = new mongoose.Schema(
       },
     ],
 
+    // Platform Service Commission SAC and GST Configuration (CA-Approved)
+    platform_commission_sac: {
+      type: String,
+      default: "998311",
+      trim: true,
+    },
+
+    platform_commission_gst_percentage: {
+      type: Number,
+      default: 18,
+      min: 0,
+      max: 100,
+    },
+
+    service_gst_rates: [
+      {
+        sacCode: { type: String, trim: true },
+        description: { type: String },
+        gst_percentage: { type: Number, min: 0, max: 100 },
+      },
+    ],
+
     // Metadata
     last_updated_by: {
       type: mongoose.Schema.Types.ObjectId,

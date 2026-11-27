@@ -369,7 +369,7 @@ async function renderHtmlToPdf(html, options = {}) {
       preferCSSPageSize: true,
     });
 
-    return pdfBuffer;
+    return Buffer.from(pdfBuffer);
   } finally {
     if (page) {
       await page.close().catch(() => {});

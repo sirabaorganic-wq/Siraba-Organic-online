@@ -38,42 +38,41 @@ async function generateNextInvoiceNumber(invoiceType, date = new Date(), vendor 
   const financialYear = getIndianFinancialYear(date);
 
   let vendorIdStr = null;
-  let vendorPrefix = null;
+  let customerVendorPrefix = "SO-INV";
   if (vendor) {
     const rawId = vendor._id ? vendor._id.toString() : String(vendor);
     vendorIdStr = rawId;
     if (vendor.vendorCode) {
-      vendorPrefix = String(vendor.vendorCode).toUpperCase().replace(/[^A-Z0-9-]/g, "");
+      const cleanCode = String(vendor.vendorCode).toUpperCase().replace(/[^A-Z0-9]/g, "");
+      customerVendorPrefix = `SO-INV-${cleanCode}`;
     } else {
-      vendorPrefix = `VND-${rawId.slice(-6).toUpperCase()}`;
+      customerVendorPrefix = "SO-INV";
     }
   }
 
   let sequenceKey;
   let prefix;
 
-  if (invoiceType === "CUSTOMER_TAX_INVOICE" && vendorIdStr) {
-    sequenceKey = `${invoiceType}_${vendorIdStr}_${financialYear}`;
-    prefix = vendorPrefix;
+  if (invoiceType === "CUSTOMER_TAX_INVOICE") {
+    if (vendorIdStr) {
+      sequenceKey = `${invoiceType}_${vendorIdStr}_${financialYear}`;
+      prefix = customerVendorPrefix;
+    } else {
+      sequenceKey = `${invoiceType}_${financialYear}`;
+      prefix = "SO-INV";
+    }
+  } else if (invoiceType === "VENDOR_SETTLEMENT_STATEMENT") {
+    sequenceKey = `${invoiceType}_${financialYear}`;
+    prefix = "VND-SETTLE";
+  } else if (invoiceType === "VENDOR_COMMISSION_INVOICE") {
+    sequenceKey = `${invoiceType}_${financialYear}`;
+    prefix = "SO/COM";
+  } else if (invoiceType === "CREDIT_NOTE") {
+    sequenceKey = `${invoiceType}_${financialYear}`;
+    prefix = "CN";
   } else {
     sequenceKey = `${invoiceType}_${financialYear}`;
-    switch (invoiceType) {
-      case "CUSTOMER_TAX_INVOICE":
-        prefix = "SO";
-        break;
-      case "VENDOR_SETTLEMENT_STATEMENT":
-        prefix = "VND-SETTLE";
-        break;
-      case "VENDOR_COMMISSION_INVOICE":
-        prefix = "SO-COMM";
-        break;
-      case "CREDIT_NOTE":
-        prefix = "CN";
-        break;
-      default:
-        prefix = "INV";
-        break;
-    }
+    prefix = "INV";
   }
 
   const counter = await InvoiceSequence.findOneAndUpdate(

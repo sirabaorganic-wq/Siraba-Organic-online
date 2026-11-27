@@ -222,37 +222,100 @@ class ShiprocketService {
   }
 
   /**
-   * Checks options and returns the best courier 
+   * Fetches all available and eligible couriers from Shiprocket API
+   * GET /courier/serviceability/
    */
-  async checkServiceability({ pickup_postcode, delivery_postcode, weight, cod }) {
+  async getAvailableCouriers({ pickup_postcode, delivery_postcode, weight, cod, length, breadth, height }) {
+    if (!pickup_postcode || !delivery_postcode) {
+      throw new Error('Both pickup_postcode and delivery_postcode are required to discover couriers');
+    }
+
     const token = await this.login();
+    const params = {
+      pickup_postcode: String(pickup_postcode).trim(),
+      delivery_postcode: String(delivery_postcode).trim(),
+      weight: weight ? parseFloat(weight) : 0.5,
+      cod: cod ? 1 : 0,
+    };
+    if (length) params.length = length;
+    if (breadth) params.breadth = breadth;
+    if (height) params.height = height;
+
     try {
       const response = await this.client.get('/courier/serviceability/', {
         headers: { Authorization: `Bearer ${token}` },
-        params: {
-          pickup_postcode,
-          delivery_postcode,
-          weight,
-          cod: cod ? 1 : 0,
-        },
+        params,
       });
 
-      const couriers = response.data.data?.available_courier_companies || [];
-      if (couriers.length === 0) {
-        throw new Error('No couriers available for this route');
+      const rawCouriers = response.data?.data?.available_courier_companies || [];
+      if (!Array.isArray(rawCouriers) || rawCouriers.length === 0) {
+        return [];
       }
 
-      couriers.sort((a, b) => {
-        if (a.etd_hours !== b.etd_hours) return a.etd_hours - b.etd_hours;
-        if (a.rating !== b.rating) return b.rating - a.rating;
-        return a.rate - b.rate;
+      // Find best scoring courier to flag as recommended (highest rating, lowest rate, fast delivery)
+      let bestScore = -Infinity;
+      let recommendedCourierId = null;
+
+      const normalized = rawCouriers.map((c) => {
+        const rating = typeof c.rating === 'number' ? c.rating : (parseFloat(c.rating) || 4.0);
+        const rate = typeof c.rate === 'number' ? c.rate : (parseFloat(c.rate) || 0);
+        const etdHours = typeof c.etd_hours === 'number' ? c.etd_hours : (parseFloat(c.etd_hours) || 96);
+        const isSurface = Boolean(c.is_surface || c.mode === 0);
+        const serviceMode = isSurface ? 'Surface' : (c.mode === 1 ? 'Air' : 'Surface');
+
+        const score = (rating * 10) - (rate * 0.1) - (etdHours * 0.05);
+        if (score > bestScore) {
+          bestScore = score;
+          recommendedCourierId = c.courier_company_id;
+        }
+
+        return {
+          courierCompanyId: c.courier_company_id,
+          courierName: c.courier_name,
+          freightCharge: Math.round(rate * 100) / 100,
+          rate: Math.round(rate * 100) / 100,
+          estimatedDeliveryDate: c.etd || `${c.estimated_delivery_days || '3-5'} days`,
+          estimatedDays: c.estimated_delivery_days ? `${c.estimated_delivery_days} days` : (c.etd || '3-5 days'),
+          etdHours: c.etd_hours || null,
+          rating: Math.round(rating * 10) / 10,
+          serviceMode,
+          isSurface,
+          codAvailable: Boolean(c.cod),
+          minWeight: c.min_weight || 0.5,
+          chargeWeight: c.charge_weight || 0.5,
+          callCourier: c.call_courier || 0,
+          isRecommended: false,
+        };
       });
 
-      return couriers[0];
+      normalized.forEach(c => {
+        if (c.courierCompanyId === recommendedCourierId) {
+          c.isRecommended = true;
+        }
+      });
+
+      normalized.sort((a, b) => {
+        if (a.isRecommended && !b.isRecommended) return -1;
+        if (!a.isRecommended && b.isRecommended) return 1;
+        return a.freightCharge - b.freightCharge;
+      });
+
+      return normalized;
     } catch (error) {
-      console.error('Shiprocket Serviceability Error:', error.response?.data || error.message);
+      console.error('Shiprocket getAvailableCouriers Error:', error.response?.data || error.message);
       throw error;
     }
+  }
+
+  /**
+   * Checks options and returns the best courier 
+   */
+  async checkServiceability({ pickup_postcode, delivery_postcode, weight, cod }) {
+    const couriers = await this.getAvailableCouriers({ pickup_postcode, delivery_postcode, weight, cod });
+    if (couriers.length === 0) {
+      throw new Error('No couriers available for this route');
+    }
+    return couriers[0];
   }
 
   /**
@@ -428,6 +491,9 @@ class ShiprocketService {
       );
     }
 
+    // Priority: Customer-selected courier must be used
+    const targetCourierId = vendorOrder.selectedCourierCompanyId || vendorOrder.courierId || null;
+
     // REUSE EXISTING SHIPMENT: If shipmentId already exists, NEVER call /orders/create/adhoc again!
     if (vendorOrder.shipmentId) {
       console.log(`Reusing existing Shiprocket Shipment ID ${vendorOrder.shipmentId} for order ${vendorOrder._id}`);
@@ -442,12 +508,20 @@ class ShiprocketService {
       };
 
       if (!shipmentData.awbCode) {
-        const awbRes = await this.assignAwb(shipmentData.shipmentId);
+        const awbRes = await this.assignAwb(shipmentData.shipmentId, targetCourierId);
         if (awbRes?.awb_code) {
           shipmentData.awbCode = awbRes.awb_code;
           shipmentData.courierName = awbRes.courier_name || awbRes.courier_company_id || '';
-          shipmentData.courierId = String(awbRes.courier_company_id || '');
+          shipmentData.courierId = String(awbRes.courier_company_id || targetCourierId || '');
+          if (vendorOrder.selectedCourierCompanyId) {
+            vendorOrder.courierAssignmentStatus = 'assigned';
+          }
         } else if (awbRes?.awb_assign_error) {
+          if (targetCourierId) {
+            vendorOrder.courierAssignmentStatus = 'failed';
+            vendorOrder.courierAssignmentFailureReason = String(awbRes.awb_assign_error);
+            await vendorOrder.save();
+          }
           throw new Error(`AWB Assignment Error: ${awbRes.awb_assign_error}`);
         }
       }
@@ -556,6 +630,8 @@ class ShiprocketService {
       }),
       payment_method: payment_method,
       sub_total: vendorOrder.subtotal,
+      shipping_charges: vendorOrder.customerShippingCharge || 0,
+      total_discount: vendorOrder.discountShare || 0,
       length: 10,
       breadth: 10,
       height: 10,
@@ -594,14 +670,30 @@ class ShiprocketService {
       // Auto-attempt AWB assignment if AWB code was not included in order creation response
       if (!shipmentData.awbCode && shipmentData.shipmentId) {
         try {
-          const awbRes = await this.assignAwb(shipmentData.shipmentId);
+          const awbRes = await this.assignAwb(shipmentData.shipmentId, targetCourierId);
           if (awbRes?.awb_code) {
             shipmentData.awbCode = awbRes.awb_code;
             shipmentData.courierName = awbRes.courier_name || awbRes.courier_company_id || '';
-            shipmentData.courierId = String(awbRes.courier_company_id || '');
+            shipmentData.courierId = String(awbRes.courier_company_id || targetCourierId || '');
+            if (vendorOrder.selectedCourierCompanyId) {
+              vendorOrder.courierAssignmentStatus = 'assigned';
+            }
+          } else if (awbRes?.awb_assign_error) {
+            if (targetCourierId) {
+              vendorOrder.courierAssignmentStatus = 'failed';
+              vendorOrder.courierAssignmentFailureReason = String(awbRes.awb_assign_error);
+              await vendorOrder.save();
+            }
+            throw new Error(`AWB Assignment Error: ${awbRes.awb_assign_error}`);
           }
         } catch (awbErr) {
-          console.warn(`Auto AWB assignment notice for shipment ${shipmentData.shipmentId}:`, awbErr.response?.data?.message || awbErr.message);
+          console.warn(`AWB assignment notice for shipment ${shipmentData.shipmentId}:`, awbErr.response?.data?.message || awbErr.message);
+          if (targetCourierId) {
+            vendorOrder.courierAssignmentStatus = 'failed';
+            vendorOrder.courierAssignmentFailureReason = awbErr.response?.data?.message || awbErr.message;
+            await vendorOrder.save();
+            throw awbErr;
+          }
         }
       }
 

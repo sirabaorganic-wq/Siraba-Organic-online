@@ -21,9 +21,11 @@ import {
   ChevronUp,
   Edit2,
   Check,
+  Star,
+  RefreshCw,
 } from "lucide-react";
 import SEO from "../components/SEO";
-import { CUSTOMER_PRODUCT_GST_RATE } from "../utils/gstEngine";
+import { CUSTOMER_PRODUCT_GST_RATE, calculateOrderTaxBreakdown } from "../utils/gstEngine";
 
 const Checkout = () => {
   const { user, updateProfile, updateUserAddresses } = useAuth();
@@ -69,6 +71,14 @@ const Checkout = () => {
   const [shippingConfig, setShippingConfig] = useState({ freeShippingThreshold: 999 });
   const [gstPercentage, setGstPercentage] = useState(CUSTOMER_PRODUCT_GST_RATE);
   const [gstEnabled, setGstEnabled] = useState(true);
+
+  // Customer Courier Discovery & Selection State
+  const [courierDiscovery, setCourierDiscovery] = useState({
+    loading: false,
+    error: "",
+    vendorFulfillments: [],
+  });
+  const [selectedCouriers, setSelectedCouriers] = useState({});
 
   // Load public authoritative shipping & GST config
   useEffect(() => {
@@ -173,48 +183,148 @@ const Checkout = () => {
     addresses[0] ||
     null;
 
-  // Fetch shipping estimate when address or payment method changes
+  // Fetch live courier options & quotes from Shiprocket aggregator
+  const fetchCourierOptions = async () => {
+    if (!selectedAddress?.postalCode || cartItems.length === 0) return;
+
+    setShippingLoading(true);
+    setCourierDiscovery((prev) => ({ ...prev, loading: true, error: "" }));
+    setShippingError("");
+
+    try {
+      const { data } = await api.post("/shipping/couriers", {
+        cartItems: cartItems.map((item) => ({
+          product: item._id || item.id,
+          quantity: item.quantity,
+          price: item.price,
+        })),
+        deliveryPincode: selectedAddress.postalCode,
+        paymentMethod,
+      });
+
+      const fulfillments = data?.vendorFulfillments || [];
+      setCourierDiscovery({
+        loading: false,
+        error: "",
+        vendorFulfillments: fulfillments,
+      });
+
+      // Synchronize selection: keep previously selected courier if still available; else pick recommended
+      setSelectedCouriers((prev) => {
+        const next = { ...prev };
+        for (const vf of fulfillments) {
+          const current = next[vf.vendorId];
+          const stillValid = current && vf.courierOptions.some((c) => c.courierCompanyId === current.courierCompanyId);
+          if (stillValid) {
+            const freshOption = vf.courierOptions.find((c) => c.courierCompanyId === current.courierCompanyId);
+            next[vf.vendorId] = freshOption || current;
+          } else {
+            const recommended = vf.courierOptions.find((c) => c.isRecommended) || vf.courierOptions[0];
+            if (recommended) {
+              next[vf.vendorId] = recommended;
+            }
+          }
+        }
+        return next;
+      });
+    } catch (err) {
+      console.error("Courier discovery failed:", err);
+      setCourierDiscovery((prev) => ({
+        ...prev,
+        loading: false,
+        error: "Unable to load live courier options from Shiprocket. Standard delivery applies.",
+      }));
+      setShippingError("Could not estimate live courier rates. Standard delivery applies.");
+    } finally {
+      setShippingLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const fetchShippingEstimate = async () => {
-      if (!selectedAddress?.postalCode) return;
-      if (cartItems.length === 0) return;
-
-      setShippingLoading(true);
-      setShippingError("");
-      try {
-        const { data } = await api.post("/shipping/estimate", {
-          cartItems: cartItems.map((item) => ({
-            product: item._id || item.id,
-            quantity: item.quantity,
-            price: item.price,
-          })),
-          deliveryPincode: selectedAddress.postalCode,
-          paymentMethod,
-        });
-        setShippingEstimate(data);
-      } catch (err) {
-        console.error("Shipping estimate failed:", err);
-        setShippingError("Could not estimate shipping. A flat rate will apply.");
-        const sub = cartItems.reduce((acc, it) => acc + (it.price * it.quantity), 0);
-        const disc = discount?.amount || 0;
-        const discSub = Math.max(0, sub - disc);
-        const isFree = discSub >= (shippingConfig.freeShippingThreshold || 999);
-        const fallbackRate = isFree ? 0 : 66;
-        setShippingEstimate({
-          totalShipping: fallbackRate,
-          isFreeShipping: isFree,
-          freeShippingThreshold: shippingConfig.freeShippingThreshold || 999,
-          amountToFreeShipping: Math.max(0, (shippingConfig.freeShippingThreshold || 999) - discSub),
-          vendorBreakdown: [],
-          _isFallback: true,
-        });
-      } finally {
-        setShippingLoading(false);
-      }
-    };
-
-    fetchShippingEstimate();
+    fetchCourierOptions();
   }, [selectedAddressId, selectedAddress?.postalCode, paymentMethod, cartItems]);
+
+  // Recalculate shipping estimate and checkout totals dynamically when selectedCouriers change
+  useEffect(() => {
+    if (!courierDiscovery.vendorFulfillments || courierDiscovery.vendorFulfillments.length === 0) {
+      // Fallback calculation if no live fulfillments loaded
+      const sub = cartItems.reduce((acc, it) => acc + (it.price * it.quantity), 0);
+      const disc = discount?.amount || 0;
+      const discSub = Math.max(0, sub - disc);
+      const isFree = discSub >= (shippingConfig.freeShippingThreshold || 999);
+      const distinctVendors = new Set(
+        cartItems.map((item) =>
+          item.isVendorProduct && (item.vendor?._id || item.vendor)
+            ? String(item.vendor?._id || item.vendor)
+            : "__platform__"
+        )
+      );
+      const vendorCount = Math.max(1, distinctVendors.size);
+      const baseRate = shippingConfig.flatRateFallback || 66;
+      const fallbackRate = isFree ? 0 : baseRate * vendorCount;
+      setShippingEstimate({
+        totalShipping: fallbackRate,
+        isFreeShipping: isFree,
+        freeShippingThreshold: shippingConfig.freeShippingThreshold || 999,
+        amountToFreeShipping: Math.max(0, (shippingConfig.freeShippingThreshold || 999) - discSub),
+        vendorBreakdown: [],
+        _isFallback: true,
+      });
+      return;
+    }
+
+    let totalCustomerShipping = 0;
+    const vendorBreakdown = [];
+
+    for (const vf of courierDiscovery.vendorFulfillments) {
+      const chosenCourier = selectedCouriers[vf.vendorId] || vf.courierOptions.find(c => c.isRecommended) || vf.courierOptions[0];
+      const charge = chosenCourier ? chosenCourier.customerShippingCharge : 0;
+      totalCustomerShipping += charge;
+
+      vendorBreakdown.push({
+        vendorId: vf.vendorId,
+        vendorName: vf.vendorName,
+        vendorSubtotal: vf.vendorSubtotal,
+        threshold: vf.threshold,
+        isFreeShippingEligible: vf.isFreeShippingEligible,
+        courierRate: chosenCourier?.freightCharge || 0,
+        handlingFee: chosenCourier?.handlingFee || 0,
+        estimatedShippingCost: (chosenCourier?.freightCharge || 0) + (chosenCourier?.handlingFee || 0),
+        customerShippingCharge: charge,
+        shippingSubsidy: chosenCourier?.shippingSubsidy || 0,
+        amountToFreeShipping: Math.max(0, vf.threshold - vf.vendorSubtotal),
+        subtotal: charge,
+        courierName: chosenCourier?.courierName || 'Standard Delivery',
+        estimatedDays: chosenCourier?.estimatedDays || '3-5 days',
+        selectedCourierCompanyId: chosenCourier?.courierCompanyId || null,
+        selectedCourierName: chosenCourier?.courierName || null,
+        selectedCourierServiceMode: chosenCourier?.serviceMode || 'Surface',
+      });
+    }
+
+    const codSurcharge = paymentMethod === "COD" ? (shippingConfig.codSurcharge || 0) : 0;
+    totalCustomerShipping += codSurcharge;
+
+    const sub = cartItems.reduce((acc, it) => acc + (it.price * it.quantity), 0);
+    const disc = discount?.amount || 0;
+    const discSub = Math.max(0, sub - disc);
+
+    setShippingEstimate({
+      totalShipping: totalCustomerShipping,
+      isFreeShipping: totalCustomerShipping === 0,
+      freeShippingThreshold: shippingConfig.freeShippingThreshold || 999,
+      amountToFreeShipping: Math.max(0, (shippingConfig.freeShippingThreshold || 999) - discSub),
+      codSurcharge,
+      vendorBreakdown,
+    });
+  }, [selectedCouriers, courierDiscovery.vendorFulfillments, paymentMethod, shippingConfig, cartItems, discount]);
+
+  const handleSelectCourier = (vendorId, courier) => {
+    setSelectedCouriers((prev) => ({
+      ...prev,
+      [vendorId]: courier,
+    }));
+  };
 
   const openAddNewAddress = () => {
     setAddressFormError("");
@@ -339,6 +449,16 @@ const Checkout = () => {
       return;
     }
 
+    // Validate delivery partner selection across all vendor shipments
+    if (courierDiscovery.vendorFulfillments && courierDiscovery.vendorFulfillments.length > 0) {
+      for (const vf of courierDiscovery.vendorFulfillments) {
+        if (!selectedCouriers[vf.vendorId]) {
+          alert(`Please choose a delivery partner for the shipment from ${vf.vendorName}.`);
+          return;
+        }
+      }
+    }
+
     // Validate GST if claimed
     if (gstClaimed) {
       const error = validateGST(buyerGstNumber);
@@ -363,15 +483,44 @@ const Checkout = () => {
 
     const subtotal = getCartTotal();
     const discountedSubtotal = Math.max(0, subtotal - discount.amount);
-    const taxRate = gstEnabled ? (CUSTOMER_PRODUCT_GST_RATE / 100) : 0;
-    const taxPrice = Math.round(discountedSubtotal * taxRate * 100) / 100;
     const isFree = (discountedSubtotal >= (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999)) || shippingEstimate?.isFreeShipping;
     const shippingPrice = isFree
       ? 0
       : (shippingEstimate?.totalShipping !== undefined
         ? shippingEstimate.totalShipping
         : (shippingError ? 66 : 0));
-    const totalPrice = Math.round((discountedSubtotal + taxPrice + shippingPrice) * 100) / 100;
+
+    // GST-INCLUSIVE PRICING MODEL:
+    // Listed product prices and displayed shipping charges already include applicable GST.
+    // Total payable is exact sum of discounted items and customer shipping. Zero additional GST added on top.
+    const totalPrice = Math.round((discountedSubtotal + shippingPrice) * 100) / 100;
+
+    // Embedded GST breakdown for order records, statutory reporting, and ITC claim
+    const taxBreakdown = calculateOrderTaxBreakdown({
+      items: cartItems,
+      shippingPrice,
+      discountAmount: discount.amount,
+      productGstRate: gstEnabled ? (gstPercentage || CUSTOMER_PRODUCT_GST_RATE) : 0,
+      shippingGstRate: gstEnabled ? 18 : 0,
+    });
+    const taxPrice = taxBreakdown.totalTax;
+
+    // Serialize verified customer-selected couriers
+    const serializedSelectedCouriers = {};
+    for (const [vId, courier] of Object.entries(selectedCouriers)) {
+      if (courier) {
+        serializedSelectedCouriers[vId] = {
+          courierCompanyId: courier.courierCompanyId,
+          courierName: courier.courierName,
+          freightCharge: courier.freightCharge,
+          customerShippingCharge: courier.customerShippingCharge,
+          serviceMode: courier.serviceMode,
+          quoteRef: courier.quoteRef,
+          quoteExpiresAt: courier.quoteExpiresAt,
+          handlingFee: courier.handlingFee,
+        };
+      }
+    }
 
     // Base Order Data with validated shippingAddressId and snapshot
     const orderData = {
@@ -387,6 +536,7 @@ const Checkout = () => {
       discountAmount: discount.amount,
       gstClaimed,
       buyerGstNumber,
+      selectedCouriers: serializedSelectedCouriers,
     };
 
     try {
@@ -487,15 +637,27 @@ const Checkout = () => {
 
   const subtotal = getCartTotal();
   const discountedSubtotal = Math.max(0, subtotal - discount.amount);
-  const taxRate = gstEnabled ? (CUSTOMER_PRODUCT_GST_RATE / 100) : 0;
-  const taxPrice = Math.round(discountedSubtotal * taxRate * 100) / 100;
   const isFree = (discountedSubtotal >= (shippingEstimate?.freeShippingThreshold || shippingConfig.freeShippingThreshold || 999)) || shippingEstimate?.isFreeShipping;
   const shippingPrice = isFree
     ? 0
     : (shippingEstimate?.totalShipping !== undefined
       ? shippingEstimate.totalShipping
       : (shippingError ? 66 : 0));
-  const totalPrice = Math.round((discountedSubtotal + taxPrice + shippingPrice) * 100) / 100;
+
+  // GST-INCLUSIVE PRICING MODEL:
+  // Product prices and shipping charges already include applicable GST.
+  // Total payable is exact sum of discounted items and customer shipping. Zero additional GST added on top.
+  const totalPrice = Math.round((discountedSubtotal + shippingPrice) * 100) / 100;
+
+  // Embedded GST breakdown for order records, statutory reporting, and ITC claim
+  const taxBreakdown = calculateOrderTaxBreakdown({
+    items: cartItems,
+    shippingPrice,
+    discountAmount: discount.amount,
+    productGstRate: gstEnabled ? (gstPercentage || CUSTOMER_PRODUCT_GST_RATE) : 0,
+    shippingGstRate: gstEnabled ? 18 : 0,
+  });
+  const taxPrice = taxBreakdown.totalTax;
 
   return (
     <div className="min-h-screen bg-background pt-28 pb-16">
@@ -868,6 +1030,163 @@ const Checkout = () => {
               )}
             </div>
 
+            {/* Choose Your Delivery Partner (Shiprocket Dynamic Courier Discovery) */}
+            <div className="bg-surface p-8 rounded-sm shadow-sm border border-secondary/10">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-heading text-xl font-bold text-primary flex items-center">
+                  <Truck className="mr-2 text-primary" size={20} /> Choose Your Delivery Partner
+                </h2>
+                {courierDiscovery.loading && (
+                  <span className="text-xs text-text-secondary flex items-center gap-1.5 font-medium">
+                    <Loader2 size={13} className="animate-spin text-primary" /> Finding live couriers...
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs text-text-secondary mb-5">
+                Select your preferred shipping carrier for each package. Live freight charges, ratings, and delivery estimates are verified via Shiprocket.
+              </p>
+
+              {!selectedAddress?.postalCode ? (
+                <div className="bg-background border border-secondary/20 p-5 rounded-sm text-center text-xs text-text-secondary">
+                  Please select or enter a delivery address with a valid 6-digit PIN code to view eligible courier partners.
+                </div>
+              ) : courierDiscovery.loading ? (
+                <div className="space-y-4">
+                  <div className="animate-pulse bg-secondary/10 h-28 rounded-sm flex items-center justify-center text-xs text-text-secondary">
+                    Discovering live shipping partners for PIN {selectedAddress.postalCode}...
+                  </div>
+                </div>
+              ) : courierDiscovery.error ? (
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 p-4 rounded-sm text-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle size={16} className="text-amber-600 flex-shrink-0" />
+                      <span className="text-xs">{courierDiscovery.error}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fetchCourierOptions()}
+                      className="text-xs font-bold uppercase tracking-wider text-primary hover:text-accent underline flex items-center gap-1 flex-shrink-0"
+                    >
+                      <RefreshCw size={12} /> Retry
+                    </button>
+                  </div>
+                </div>
+              ) : courierDiscovery.vendorFulfillments.length === 0 ? (
+                <div className="bg-background border border-secondary/20 p-4 rounded-sm text-center text-xs text-text-secondary">
+                  No live courier companies found for PIN {selectedAddress.postalCode}. Standard delivery will apply.
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {courierDiscovery.vendorFulfillments.map((vf) => {
+                    const selectedCourier = selectedCouriers[vf.vendorId];
+                    return (
+                      <div key={vf.vendorId} className="border border-secondary/20 rounded-sm p-4 bg-background/50">
+                        {/* Package Header */}
+                        <div className="flex flex-wrap items-center justify-between pb-3 border-b border-secondary/10 mb-3 gap-2">
+                          <div className="flex items-center gap-2">
+                            <Package size={16} className="text-primary" />
+                            <span className="font-bold text-sm text-primary">
+                              Shipment from {vf.vendorName}
+                            </span>
+                            <span className="text-[11px] text-text-secondary bg-surface px-2 py-0.5 rounded-sm border border-secondary/10">
+                              Origin: {vf.pickupPincode} • Weight: {vf.totalWeight}kg
+                            </span>
+                          </div>
+                          {vf.isFreeShippingEligible ? (
+                            <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-sm flex items-center gap-1">
+                              <Check size={11} /> Qualified for Free Shipping
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-text-secondary">
+                              Package Subtotal: ₹{vf.vendorSubtotal}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Courier Cards Grid */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                          {vf.courierOptions.map((courier) => {
+                            const isSelected = selectedCourier?.courierCompanyId === courier.courierCompanyId;
+                            return (
+                              <div
+                                key={courier.courierCompanyId}
+                                onClick={() => handleSelectCourier(vf.vendorId, courier)}
+                                className={`relative p-3.5 rounded-sm border cursor-pointer transition-all ${
+                                  isSelected
+                                    ? "border-primary bg-primary/5 shadow-sm ring-1 ring-primary"
+                                    : "border-secondary/20 bg-surface hover:border-secondary/40 hover:bg-background"
+                                }`}
+                              >
+                                {/* Header: Name, Mode & Badges */}
+                                <div className="flex items-start justify-between gap-2 mb-2">
+                                  <div className="flex items-center gap-2">
+                                    <div
+                                      className={`w-4 h-4 rounded-full border flex items-center justify-center flex-shrink-0 ${
+                                        isSelected ? "border-primary bg-primary" : "border-secondary/40 bg-surface"
+                                      }`}
+                                    >
+                                      {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
+                                    </div>
+                                    <div>
+                                      <div className="font-bold text-sm text-primary flex items-center gap-1.5">
+                                        {courier.courierName}
+                                      </div>
+                                      <div className="text-[11px] text-text-secondary flex items-center gap-2 mt-0.5">
+                                        <span className="bg-secondary/10 px-1.5 py-0.5 rounded-sm text-[10px] font-medium text-text-primary">
+                                          {courier.serviceMode || "Surface"}
+                                        </span>
+                                        {courier.rating > 0 && (
+                                          <span className="flex items-center gap-0.5 text-amber-700 font-medium">
+                                            <Star size={10} className="fill-amber-500 text-amber-500" /> {courier.rating}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Pricing Tag */}
+                                  <div className="text-right">
+                                    {courier.customerShippingCharge === 0 ? (
+                                      <div className="text-emerald-700 font-bold text-sm uppercase tracking-wider">
+                                        FREE
+                                      </div>
+                                    ) : (
+                                      <div className="text-primary font-bold text-sm">
+                                        ₹{courier.customerShippingCharge}
+                                      </div>
+                                    )}
+                                    {courier.shippingSubsidy > 0 && (
+                                      <div className="text-[10px] text-emerald-700 line-through">
+                                        ₹{courier.freightCharge}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Footer: Delivery time and Recommended pill */}
+                                <div className="flex items-center justify-between text-xs text-text-secondary pt-2 border-t border-secondary/10 mt-2">
+                                  <span className="flex items-center gap-1 text-[11px]">
+                                    <Truck size={12} className="text-secondary" /> Est. Delivery: <strong className="text-text-primary">{courier.estimatedDays || courier.estimatedDeliveryDate}</strong>
+                                  </span>
+                                  {courier.isRecommended && (
+                                    <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-1.5 py-0.5 rounded-sm uppercase tracking-wider">
+                                      Recommended
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* Payment Method */}
             <div className="bg-surface p-8 rounded-sm shadow-sm border border-secondary/10">
               <h2 className="font-heading text-xl font-bold text-primary mb-6 flex items-center">
@@ -953,14 +1272,13 @@ const Checkout = () => {
                   className="text-blue-600 flex-shrink-0 mt-0.5"
                 />
                 <div className="text-xs text-blue-800 space-y-1">
-                  <p className="font-semibold">About GST Invoicing:</p>
+                  <p className="font-semibold">About GST Invoicing (All Prices GST-Inclusive):</p>
                   <ul className="list-disc ml-4 space-y-1">
-                    <li>{gstPercentage}% GST is calculated and charged on all orders as per Indian tax laws</li>
-                    <li>Enable GST claim if you have a registered GSTIN</li>
-                    <li>Invoice will show your GSTIN for input tax credit</li>
-                    <li>
-                      Vendor GST number will be included on all invoices
-                    </li>
+                    <li>All listed product prices and shipping charges are inclusive of applicable GST ({gstPercentage}%)</li>
+                    <li>GST is extracted from the listed price for statutory disclosure — no extra tax is added on top</li>
+                    <li>Enable GST claim if you have a registered GSTIN to receive an ITC-compliant tax invoice</li>
+                    <li>Invoice will show your GSTIN and full embedded tax breakdown for input tax credit claims</li>
+                    <li>Vendor GST number and product HSN codes are included on all tax invoices</li>
                   </ul>
                 </div>
               </div>
@@ -1051,9 +1369,9 @@ const Checkout = () => {
                     <strong className="text-primary">
                       Standard Invoice:
                     </strong>{" "}
-                    If not claiming GST, your invoice will show the vendor's
-                    GST number. GST of {gstPercentage}% will be added to your total
-                    amount.
+                    All prices are GST-inclusive. Your tax invoice will display
+                    the vendor's GST number and embedded tax breakdown. No extra
+                    tax will be added to your total.
                   </p>
                 </div>
               )}
@@ -1190,14 +1508,14 @@ const Checkout = () => {
               )}
               <div className="flex justify-between text-text-secondary">
                 <span className="flex items-center gap-1">
-                  GST / Tax ({gstPercentage}%)
+                  GST / Tax ({gstPercentage}% Included)
                   {gstClaimed && buyerGstNumber && !gstError && (
                     <span className="text-[9px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-semibold">
                       CLAIMABLE
                     </span>
                   )}
                 </span>
-                <span className="font-medium text-primary">+{formatPrice(taxPrice)}</span>
+                <span className="font-medium text-primary">{formatPrice(taxPrice)}</span>
               </div>
               {gstClaimed && buyerGstNumber && !gstError && (
                 <div className="bg-green-50 border border-green-200 rounded p-2 -mx-2">

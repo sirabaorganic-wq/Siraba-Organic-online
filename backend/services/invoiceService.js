@@ -4,11 +4,13 @@ const Order = require("../models/Order");
 const VendorOrder = require("../models/VendorOrder");
 const Vendor = require("../models/Vendor");
 const GSTSettings = require("../models/GSTSettings");
-const { generateNextInvoiceNumber } = require("../utils/invoiceNumberGenerator");
+const { generateNextInvoiceNumber, getIndianFinancialYear } = require("../utils/invoiceNumberGenerator");
+const { buildOperatorSnapshot } = require("../config/platformCorporateConfig");
 const {
   getStateCode,
   determineJurisdiction,
   calculateLineItemTax,
+  calculateShippingTaxBreakdown,
   CUSTOMER_PRODUCT_GST_RATE,
 } = require("../utils/gstEngine");
 
@@ -172,15 +174,22 @@ async function getOrCreateCustomerInvoiceForVendorOrder(vendorOrderId) {
     const itemSku = item.sku || (item.product && item.product.sku) || "";
 
     const itemDiscount = item.discountAmount || 0;
-    const taxableAmount =
-      item.taxableAmount !== undefined && item.taxableAmount !== null
-        ? item.taxableAmount
-        : Math.max(0, Math.round((lineTotal - itemDiscount) * 100) / 100);
 
     // Flat 18% GST per client business instruction for customer product sale flow
     const gstRate = gstSettings.gst_enabled !== false ? CUSTOMER_PRODUCT_GST_RATE : 0;
 
-    const lineTax = calculateLineItemTax({ taxableAmount, gstRate, isInterState });
+    // GST-Inclusive calculation: unitPrice & lineTotal are gross inclusive amounts.
+    const lineTax = calculateLineItemTax({
+      grossAmount: lineTotal,
+      unitPrice,
+      quantity,
+      discount: itemDiscount,
+      gstRate,
+      isInterState,
+      isInclusive: true,
+    });
+
+    const taxableAmount = lineTax.taxableAmount;
 
     totalTaxableSubtotal += taxableAmount;
     totalTax += lineTax.totalTax;
@@ -207,13 +216,23 @@ async function getOrCreateCustomerInvoiceForVendorOrder(vendorOrderId) {
     };
   });
 
-  // 10. Financial Reconciliation Totals
-  const subtotal = vendorOrder.subtotal || itemsSnapshot.reduce((s, i) => s + i.lineTotal, 0);
+  // 10. Financial Reconciliation Totals (GST-Inclusive Architecture)
+  const subtotal = itemsSnapshot.reduce((s, i) => s + i.lineTotal, 0);
   const discountAmount = itemsSnapshot.reduce((s, i) => s + (i.discountAmount || 0), 0);
-  const taxableSubtotal = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
+  const taxableSubtotal = Math.round(totalTaxableSubtotal * 100) / 100;
   const shippingPrice = vendorOrder.customerShippingCharge || 0;
   const taxPrice = Math.round(totalTax * 100) / 100;
-  const grandTotal = Math.round((taxableSubtotal + taxPrice + shippingPrice) * 100) / 100;
+
+  // Extract Shipping Embedded GST Breakdown (18% inclusive)
+  const shippingTax = calculateShippingTaxBreakdown({
+    shippingPrice,
+    gstRate: gstSettings.gst_enabled !== false ? 18 : 0,
+    isInterState,
+  });
+
+  // GST-INCLUSIVE PRICING: Customer grand total is exact sum of items and shipping minus discounts.
+  // Tax is embedded within the price and never added on top.
+  const grandTotal = Math.round((subtotal - discountAmount + shippingPrice) * 100) / 100;
 
   try {
     const invoice = await Invoice.create({
@@ -229,6 +248,7 @@ async function getOrCreateCustomerInvoiceForVendorOrder(vendorOrderId) {
       sequenceNumber,
       currency: "INR",
       sellerSnapshot,
+      operatorSnapshot: buildOperatorSnapshot((order && order.createdAt) || new Date(), gstSettings),
       buyerSnapshot,
       itemsSnapshot,
       pricingSnapshot: {
@@ -250,10 +270,17 @@ async function getOrCreateCustomerInvoiceForVendorOrder(vendorOrderId) {
         cgstAmount: Math.round(totalCgst * 100) / 100,
         sgstAmount: Math.round(totalSgst * 100) / 100,
         igstAmount: Math.round(totalIgst * 100) / 100,
+        pricingModel: "GST_INCLUSIVE",
       },
       shippingSnapshot: {
         shippingPrice,
         isFreeShipping: shippingPrice === 0,
+        taxableAmount: shippingTax.taxableAmount,
+        gstRate: shippingTax.gstRate,
+        gstAmount: shippingTax.gstAmount,
+        cgstAmount: shippingTax.cgstAmount,
+        sgstAmount: shippingTax.sgstAmount,
+        igstAmount: shippingTax.igstAmount,
       },
       totalsSnapshot: {
         subtotal,
@@ -264,6 +291,8 @@ async function getOrCreateCustomerInvoiceForVendorOrder(vendorOrderId) {
         sgstAmount: Math.round(totalSgst * 100) / 100,
         igstAmount: Math.round(totalIgst * 100) / 100,
         shippingPrice,
+        shippingTaxableAmount: shippingTax.taxableAmount,
+        shippingGstAmount: shippingTax.gstAmount,
         grandTotal,
       },
       pdfStatus: "generated",
@@ -386,11 +415,11 @@ async function getOrCreateCustomerInvoice(orderId, vendorOrderId = null) {
   const sellerSnapshot = {
     legalName: gstSettings.company_name || "Siraba Organic",
     tradeName: "Siraba Organic",
-    address: gstSettings.company_address?.street || "123 Saffron Valley, Pampore",
-    city: gstSettings.company_address?.city || "Pampore",
-    state: gstSettings.company_address?.state || "Jammu and Kashmir",
-    stateCode: getStateCode(gstSettings.company_address?.state || "Jammu and Kashmir"),
-    postalCode: gstSettings.company_address?.pincode || "192121",
+    address: gstSettings.company_address?.street || "1C, Shani Enclave, Nayagaon Bhondsi",
+    city: gstSettings.company_address?.city || "Gurugram",
+    state: gstSettings.company_address?.state || "Haryana",
+    stateCode: getStateCode(gstSettings.company_address?.state || "Haryana"),
+    postalCode: gstSettings.company_address?.pincode || "122102",
     country: "India",
     gstin: order.sellerGstNumber || gstSettings.admin_gst_number || "",
     email: "info@sirabaorganic.com",
@@ -424,12 +453,19 @@ async function getOrCreateCustomerInvoice(orderId, vendorOrderId = null) {
     const itemTaxRate = gstSettings.gst_enabled !== false ? CUSTOMER_PRODUCT_GST_RATE : 0;
 
     const itemDiscount = item.discountAmount || 0;
-    const taxableAmount =
-      item.taxableAmount !== undefined && item.taxableAmount !== null
-        ? item.taxableAmount
-        : Math.max(0, Math.round((lineTotal - itemDiscount) * 100) / 100);
 
-    const lineTax = calculateLineItemTax({ taxableAmount, gstRate: itemTaxRate, isInterState });
+    // GST-Inclusive calculation: unitPrice & lineTotal are inclusive
+    const lineTax = calculateLineItemTax({
+      grossAmount: lineTotal,
+      unitPrice,
+      quantity,
+      discount: itemDiscount,
+      gstRate: itemTaxRate,
+      isInterState,
+      isInclusive: true,
+    });
+
+    const taxableAmount = lineTax.taxableAmount;
 
     return {
       product: item.product?._id || item.product,
@@ -452,10 +488,16 @@ async function getOrCreateCustomerInvoice(orderId, vendorOrderId = null) {
 
   const itemsSubtotal = order.itemsPrice || 0;
   const discountAmount = order.discountAmount || 0;
-  const discountedSubtotal = Math.max(0, itemsSubtotal - discountAmount);
-  const taxPrice = order.taxPrice || 0;
   const shippingPrice = order.shippingPrice || 0;
-  const grandTotal = order.totalPrice || 0;
+  const taxableSubtotal = itemsSnapshot.reduce((s, i) => s + (i.taxableAmount || 0), 0);
+  const taxPrice = order.taxPrice !== undefined ? order.taxPrice : itemsSnapshot.reduce((s, i) => s + (i.taxAmount || 0), 0);
+  const grandTotal = order.totalPrice !== undefined ? order.totalPrice : Math.round((itemsSubtotal - discountAmount + shippingPrice) * 100) / 100;
+
+  const shippingTax = calculateShippingTaxBreakdown({
+    shippingPrice,
+    gstRate: gstSettings.gst_enabled !== false ? 18 : 0,
+    isInterState,
+  });
 
   try {
     const invoice = await Invoice.create({
@@ -470,6 +512,7 @@ async function getOrCreateCustomerInvoice(orderId, vendorOrderId = null) {
       sequenceNumber,
       currency: "INR",
       sellerSnapshot,
+      operatorSnapshot: buildOperatorSnapshot((order && order.createdAt) || new Date(), gstSettings),
       buyerSnapshot,
       itemsSnapshot,
       pricingSnapshot: {
@@ -491,6 +534,7 @@ async function getOrCreateCustomerInvoice(orderId, vendorOrderId = null) {
         cgstAmount: order.taxBreakdown?.cgst !== undefined ? order.taxBreakdown.cgst : (isInterState ? 0 : Math.round(taxPrice / 2 * 100) / 100),
         sgstAmount: order.taxBreakdown?.sgst !== undefined ? order.taxBreakdown.sgst : (isInterState ? 0 : Math.round((taxPrice - Math.round(taxPrice / 2 * 100) / 100) * 100) / 100),
         igstAmount: order.taxBreakdown?.igst !== undefined ? order.taxBreakdown.igst : (isInterState ? taxPrice : 0),
+        pricingModel: "GST_INCLUSIVE",
       },
       shippingSnapshot: {
         shippingPrice,
@@ -633,12 +677,17 @@ async function getOrCreateVendorInvoice(vendorOrderId, vendorId = null) {
     vendorOrder.commissionRateAtOrder !== undefined && vendorOrder.commissionRateAtOrder !== null
       ? vendorOrder.commissionRateAtOrder
       : (vendor?.commissionRate || 10);
-  const tax = vendorOrder.tax || 0;
+  
+  // Authoritative GST-Inclusive Embedded Tax calculation
+  const gstPercentage = vendorOrder.items?.[0]?.taxRate || gstSettings.default_gst_percentage || 18;
+  const taxableSubtotal = Math.round((subtotal / (1 + gstPercentage / 100)) * 100) / 100;
+  const embeddedTax = Math.round((subtotal - taxableSubtotal) * 100) / 100;
+
   const customerShippingCharge = vendorOrder.customerShippingCharge || 0;
   const netAmount =
     vendorOrder.netAmount !== undefined && vendorOrder.netAmount !== null
       ? vendorOrder.netAmount
-      : (subtotal - commission);
+      : Math.round((subtotal - commission) * 100) / 100;
 
   const customerId = vendorOrder.order?.user || vendorOrder.vendor?._id;
 
@@ -656,6 +705,7 @@ async function getOrCreateVendorInvoice(vendorOrderId, vendorId = null) {
       sequenceNumber,
       currency: "INR",
       sellerSnapshot,
+      operatorSnapshot: buildOperatorSnapshot((order && order.createdAt) || new Date(), gstSettings),
       buyerSnapshot,
       itemsSnapshot,
       pricingSnapshot: {
@@ -664,18 +714,19 @@ async function getOrCreateVendorInvoice(vendorOrderId, vendorId = null) {
       },
       discountSnapshot: {
         discountAmount: 0,
-        discountedSubtotal: subtotal,
+        discountedSubtotal: taxableSubtotal,
       },
       taxSnapshot: {
         gstEnabled: gstSettings.gst_enabled !== false,
-        gstPercentage: CUSTOMER_PRODUCT_GST_RATE,
-        taxPrice: tax,
+        gstPercentage: gstPercentage,
+        taxPrice: embeddedTax,
         isInterState: vIsInterState,
         supplierState: vSupplierState,
         customerState: vCustomerState,
-        cgstAmount: vendorOrder.taxBreakdown?.cgst !== undefined ? vendorOrder.taxBreakdown.cgst : (vIsInterState ? 0 : Math.round(tax / 2 * 100) / 100),
-        sgstAmount: vendorOrder.taxBreakdown?.sgst !== undefined ? vendorOrder.taxBreakdown.sgst : (vIsInterState ? 0 : Math.round((tax - Math.round(tax / 2 * 100) / 100) * 100) / 100),
-        igstAmount: vendorOrder.taxBreakdown?.igst !== undefined ? vendorOrder.taxBreakdown.igst : (vIsInterState ? tax : 0),
+        cgstAmount: vIsInterState ? 0 : Math.round(embeddedTax / 2 * 100) / 100,
+        sgstAmount: vIsInterState ? 0 : Math.round((embeddedTax - Math.round(embeddedTax / 2 * 100) / 100) * 100) / 100,
+        igstAmount: vIsInterState ? embeddedTax : 0,
+        pricingModel: "GST_INCLUSIVE",
       },
       shippingSnapshot: {
         shippingPrice: customerShippingCharge,
@@ -684,10 +735,10 @@ async function getOrCreateVendorInvoice(vendorOrderId, vendorId = null) {
       totalsSnapshot: {
         subtotal,
         discountAmount: 0,
-        taxableSubtotal: subtotal,
-        taxPrice: tax,
+        taxableSubtotal,
+        taxPrice: embeddedTax,
         shippingPrice: customerShippingCharge,
-        grandTotal: subtotal,
+        grandTotal: netAmount,
         commissionAmount: commission,
         commissionRate,
         netPayoutAmount: netAmount,
@@ -745,11 +796,11 @@ async function getOrCreateVendorCommissionInvoice(vendorOrderId) {
   const sellerSnapshot = {
     legalName: gstSettings.company_name || "Siraba Organic",
     tradeName: "Siraba Organic",
-    address: gstSettings.company_address?.street || "123 Saffron Valley, Pampore",
-    city: gstSettings.company_address?.city || "Pampore",
-    state: gstSettings.company_address?.state || "Jammu and Kashmir",
-    stateCode: getStateCode(gstSettings.company_address?.state || "Jammu and Kashmir"),
-    postalCode: gstSettings.company_address?.pincode || "192121",
+    address: gstSettings.company_address?.street || "1C, Shani Enclave, Nayagaon Bhondsi",
+    city: gstSettings.company_address?.city || "Gurugram",
+    state: gstSettings.company_address?.state || "Haryana",
+    stateCode: getStateCode(gstSettings.company_address?.state || "Haryana"),
+    postalCode: gstSettings.company_address?.pincode || "122102",
     country: "India",
     gstin: gstSettings.admin_gst_number || "01AABCS1429B1Z1",
     email: "finance@sirabaorganic.com",
@@ -808,6 +859,7 @@ async function getOrCreateVendorCommissionInvoice(vendorOrderId) {
       sequenceNumber,
       currency: "INR",
       sellerSnapshot,
+      operatorSnapshot: buildOperatorSnapshot((order && order.createdAt) || new Date(), gstSettings),
       buyerSnapshot,
       itemsSnapshot,
       pricingSnapshot: {
@@ -1015,11 +1067,229 @@ async function createCreditNote({
   return creditNote;
 }
 
+const {
+  getKolkataMonthBoundaries,
+  generateMonthlyVendorCommissionInvoice,
+  runMonthlyBillingForAllVendors,
+  adjustInvoicePayment,
+  processCommissionRefundAndCreditNote,
+  renderCommissionInvoiceHtml,
+  generateCommissionInvoicePdf,
+  generateMonthlyOrderAnnexureCsv,
+} = require("./vendorCommissionBillingService");
+
+/**
+ * Build an in-memory, non-issued Customer Tax Invoice preview for an order or vendor order.
+ * Strictly consumes the current verified company configuration (1C, Shani Enclave, Nayagaon Bhondsi).
+ * Does NOT persist to database and does NOT burn sequence numbers.
+ *
+ * @param {string|mongoose.Types.ObjectId} orderId
+ * @param {string|mongoose.Types.ObjectId} [vendorOrderId=null]
+ * @returns {Promise<object>} Complete in-memory preview invoice snapshot
+ */
+async function buildCustomerInvoicePreview(orderId, vendorOrderId = null) {
+  let voId = vendorOrderId;
+  if (!voId) {
+    const vo = await VendorOrder.findOne({ order: orderId });
+    if (vo) voId = vo._id;
+  }
+
+  let vendorOrder = null;
+  if (voId) {
+    vendorOrder = await VendorOrder.findById(voId)
+      .populate("vendor")
+      .populate("items.product", "name sku hsn hsnCode price category gstRate")
+      .populate("order", "user shippingAddress paymentMethod status isPaid createdAt couponCode buyerGstNumber gstClaimed");
+  }
+
+  const order = vendorOrder?.order || (await Order.findById(orderId).populate("user", "name email"));
+  const vendor = vendorOrder?.vendor || (order?.vendor ? await Vendor.findById(order.vendor) : null);
+  const gstSettings = await GSTSettings.getInstance();
+
+  const vendorAddress = vendor?.address || {};
+  const vendorState = vendorAddress.state || vendorOrder?.taxBreakdown?.supplierState || "";
+  const vendorCity = vendorAddress.city || "";
+  const vendorBusinessName = vendor?.businessName || vendor?.name || "Vendor Partner";
+  const vendorStateCode = getStateCode(vendorState);
+
+  const buyerAddress = vendorOrder?.shippingAddress || (order && order.shippingAddress) || {};
+  const buyerState = buyerAddress.state || "";
+  const buyerStateCode = getStateCode(buyerState);
+  const isInterState = !!(vendorState && buyerState && vendorState.toLowerCase().trim() !== buyerState.toLowerCase().trim());
+
+  const words = vendorBusinessName.trim().split(/\s+/);
+  let vendorCode = words.length >= 2
+    ? (words[0][0] + words[1][0]).toUpperCase()
+    : vendorBusinessName.substring(0, 3).toUpperCase();
+  const financialYear = getIndianFinancialYear(new Date());
+  const invoiceNumber = `SO-INV-${vendorCode}/${financialYear}/000008`;
+
+  const sellerSnapshot = {
+    vendorId: vendor?._id,
+    legalName: vendorBusinessName,
+    tradeName: vendor?.shopSettings?.shopName || vendor?.brandName || vendorBusinessName,
+    address: vendorAddress.street || vendorCity || "",
+    city: vendorCity,
+    state: vendorState,
+    stateCode: vendorStateCode,
+    postalCode: vendorAddress.postalCode || "",
+    country: vendorAddress.country || "India",
+    gstin: vendor?.gstNumber || "",
+    email: vendor?.email || "",
+    phone: vendor?.phone || "",
+    isMarketplaceFacilitator: true,
+    facilitatorName: "Siraba Organic",
+  };
+
+  const buyerSnapshot = {
+    name: buyerAddress.name || (order?.user?.name) || "Customer",
+    email: order?.user?.email || "",
+    phone: buyerAddress.phone || order?.user?.phone || "",
+    gstin: order?.gstClaimed && order?.buyerGstNumber ? order.buyerGstNumber : "",
+    gstClaimed: !!(order?.gstClaimed && order?.buyerGstNumber),
+    billingAddress: buyerAddress,
+    shippingAddress: buyerAddress,
+    stateCode: buyerStateCode,
+  };
+
+  let totalTaxableSubtotal = 0;
+  let totalCgst = 0;
+  let totalSgst = 0;
+  let totalIgst = 0;
+  let totalTax = 0;
+
+  const rawItems = (vendorOrder?.items && vendorOrder.items.length > 0) ? vendorOrder.items : (order?.orderItems || []);
+  const itemsSnapshot = rawItems.map((item) => {
+    const unitPrice = item.price || 0;
+    const quantity = item.quantity || 1;
+    const lineTotal = Math.round(unitPrice * quantity * 100) / 100;
+    const itemHsn = (item.hsnCode || item.hsn || (item.product && (item.product.hsnCode || item.product.hsn)) || "0909").trim();
+    const itemSku = item.sku || (item.product && item.product.sku) || "";
+    const itemDiscount = item.discountAmount || 0;
+    const gstRate = 18;
+
+    const lineTax = calculateLineItemTax({
+      grossAmount: lineTotal,
+      unitPrice,
+      quantity,
+      discount: itemDiscount,
+      gstRate,
+      isInterState,
+      isInclusive: true,
+    });
+
+    totalTaxableSubtotal += lineTax.taxableAmount;
+    totalTax += lineTax.totalTax;
+    totalCgst += lineTax.cgstAmount;
+    totalSgst += lineTax.sgstAmount;
+    totalIgst += lineTax.igstAmount;
+
+    return {
+      product: item.product?._id || item.product,
+      name: item.name || item.title,
+      sku: itemSku,
+      hsnCode: itemHsn,
+      hsn: itemHsn,
+      quantity,
+      unitPrice,
+      lineTotal,
+      taxRate: gstRate,
+      taxAmount: lineTax.totalTax,
+      discountAmount: itemDiscount,
+      taxableAmount: lineTax.taxableAmount,
+      cgstAmount: lineTax.cgstAmount,
+      sgstAmount: lineTax.sgstAmount,
+      igstAmount: lineTax.igstAmount,
+    };
+  });
+
+  const subtotal = Math.round(itemsSnapshot.reduce((acc, it) => acc + it.lineTotal, 0) * 100) / 100;
+  const taxableSubtotal = Math.round(totalTaxableSubtotal * 100) / 100;
+  const taxPrice = Math.round(totalTax * 100) / 100;
+  const shippingPrice = vendorOrder?.customerShippingCharge || order?.shippingPrice || 0;
+  const discountAmount = order?.discountAmount || 0;
+  const grandTotal = Math.round((subtotal - discountAmount + shippingPrice) * 100) / 100;
+
+  const shippingTax = calculateShippingTaxBreakdown({
+    shippingPrice,
+    gstRate: gstSettings.gst_enabled !== false ? 18 : 0,
+    isInterState,
+  });
+
+  const operatorSnapshot = buildOperatorSnapshot(new Date(), gstSettings);
+
+  return {
+    _id: "preview-customer-invoice-" + (order?._id || "draft"),
+    invoiceNumber,
+    invoiceType: "CUSTOMER_TAX_INVOICE",
+    order: order?._id,
+    vendorOrder: vendorOrder?._id,
+    vendor: vendor?._id,
+    customer: order?.user?._id || order?.user,
+    status: "preview",
+    isStagingPreview: true,
+    issuedAt: new Date(),
+    financialYear,
+    currency: "INR",
+    sellerSnapshot,
+    operatorSnapshot,
+    buyerSnapshot,
+    itemsSnapshot,
+    pricingSnapshot: { itemsSubtotal: subtotal, grossAmount: subtotal },
+    discountSnapshot: { couponCode: order?.couponCode || "", discountAmount, discountedSubtotal: taxableSubtotal },
+    taxSnapshot: {
+      gstEnabled: true,
+      gstPercentage: 18,
+      taxPrice,
+      isInterState,
+      supplierState: vendorState,
+      customerState: buyerState,
+      cgstAmount: Math.round(totalCgst * 100) / 100,
+      sgstAmount: Math.round(totalSgst * 100) / 100,
+      igstAmount: Math.round(totalIgst * 100) / 100,
+      pricingModel: "GST_INCLUSIVE",
+    },
+    shippingSnapshot: {
+      shippingPrice,
+      isFreeShipping: shippingPrice === 0,
+      taxableAmount: shippingTax.taxableAmount,
+      gstRate: shippingTax.gstRate,
+      gstAmount: shippingTax.gstAmount,
+      cgstAmount: shippingTax.cgstAmount,
+      sgstAmount: shippingTax.sgstAmount,
+      igstAmount: shippingTax.igstAmount,
+    },
+    totalsSnapshot: {
+      subtotal,
+      discountAmount,
+      taxableSubtotal,
+      taxPrice,
+      cgstAmount: Math.round(totalCgst * 100) / 100,
+      sgstAmount: Math.round(totalSgst * 100) / 100,
+      igstAmount: Math.round(totalIgst * 100) / 100,
+      shippingPrice,
+      shippingTaxableAmount: shippingTax.taxableAmount,
+      shippingGstAmount: shippingTax.gstAmount,
+      grandTotal,
+    },
+    pdfStatus: "preview",
+  };
+}
+
 module.exports = {
+  buildCustomerInvoicePreview,
   getOrCreateCustomerInvoiceForVendorOrder,
   getOrCreateCustomerInvoicesForOrder,
   getOrCreateCustomerInvoice,
   getOrCreateVendorInvoice,
   getOrCreateVendorCommissionInvoice,
   createCreditNote,
+  getKolkataMonthBoundaries,
+  generateMonthlyVendorCommissionInvoice,
+  runMonthlyBillingForAllVendors,
+  adjustInvoicePayment,
+  processCommissionRefundAndCreditNote,
+  renderCommissionInvoiceHtml,
+  generateCommissionInvoicePdf,
+  generateMonthlyOrderAnnexureCsv,
 };

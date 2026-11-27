@@ -334,8 +334,16 @@ router.post("/", async (req, res) => {
       if (isTransitionAllowed(vendorOrder.status, newInternalStatus)) {
         vendorOrder.status = newInternalStatus;
         vendorOrder.fulfillmentStatus = newInternalStatus;
+        vendorOrder.shiprocketStatus = current_status;
         if (awb && !vendorOrder.awbCode) vendorOrder.awbCode = awb;
         if (courier_name && !vendorOrder.courierName) vendorOrder.courierName = courier_name;
+
+        if (payload.etd || payload.edd) {
+          const parsedEdd = new Date(payload.etd || payload.edd);
+          if (!isNaN(parsedEdd.getTime())) {
+            vendorOrder.estimatedDeliveryDate = parsedEdd;
+          }
+        }
 
         if (newInternalStatus === "delivered" && !vendorOrder.deliveredAt) {
           vendorOrder.deliveredAt = new Date();
@@ -363,6 +371,24 @@ router.post("/", async (req, res) => {
           if (vendorOrder.shipmentError && vendorOrder.shipmentError.code) {
             vendorOrder.shipmentError = undefined;
           }
+        }
+
+        // Persist tracking scan event history
+        if (!Array.isArray(vendorOrder.trackingEvents)) {
+          vendorOrder.trackingEvents = [];
+        }
+        const alreadyHasEvent = vendorOrder.trackingEvents.some(
+          (e) => e.eventId === eventId || (e.rawStatus === current_status && e.activity === (payload.activity || current_status))
+        );
+        if (!alreadyHasEvent) {
+          vendorOrder.trackingEvents.push({
+            status: newInternalStatus,
+            rawStatus: current_status,
+            activity: typeof payload.activity === "string" ? payload.activity : (current_status || "Status updated"),
+            location: payload.location || payload.current_location || payload.destination || "",
+            timestamp: statusTimestamp ? new Date(statusTimestamp) : new Date(),
+            eventId,
+          });
         }
 
         await vendorOrder.save();
@@ -491,6 +517,61 @@ router.post("/", async (req, res) => {
             });
           } catch (nErr) {
             console.error("Failed to dispatch vendor notification from webhook:", nErr.message);
+          }
+        }
+
+        // Dispatch Canonical Customer Notification (Asynchronous, Sanitized)
+        if (parentOrder && parentOrder.user) {
+          try {
+            const { dispatchCustomerNotification, CUSTOMER_NOTIFICATION_EVENTS } = require("../services/customerNotificationService");
+            let customerEventType = null;
+
+            if (newInternalStatus === "delivered") {
+              customerEventType = CUSTOMER_NOTIFICATION_EVENTS.DELIVERED;
+            } else if (newInternalStatus === "delivery_failed") {
+              customerEventType = CUSTOMER_NOTIFICATION_EVENTS.DELIVERY_FAILED;
+            } else if (newInternalStatus === "out_for_delivery") {
+              customerEventType = CUSTOMER_NOTIFICATION_EVENTS.OUT_FOR_DELIVERY;
+            } else if (newInternalStatus === "in_transit") {
+              if (rawUpper.includes("PICKED UP") || rawUpper === "PICKED UP") {
+                customerEventType = CUSTOMER_NOTIFICATION_EVENTS.PICKED_UP;
+              } else {
+                customerEventType = CUSTOMER_NOTIFICATION_EVENTS.IN_TRANSIT;
+              }
+            } else if (newInternalStatus === "pickup_scheduled") {
+              customerEventType = CUSTOMER_NOTIFICATION_EVENTS.PICKUP_SCHEDULED;
+            } else if (newInternalStatus === "rto") {
+              if (rawUpper.includes("DELIVERED")) {
+                customerEventType = CUSTOMER_NOTIFICATION_EVENTS.RTO_DELIVERED;
+              } else if (rawUpper.includes("TRANSIT")) {
+                customerEventType = CUSTOMER_NOTIFICATION_EVENTS.RTO_IN_TRANSIT;
+              } else {
+                customerEventType = CUSTOMER_NOTIFICATION_EVENTS.RTO_INITIATED;
+              }
+            }
+
+            if (customerEventType) {
+              await dispatchCustomerNotification({
+                eventType: customerEventType,
+                userId: parentOrder.user,
+                orderId: parentOrder._id,
+                vendorOrderId: vendorOrder._id,
+                eventTimestamp: statusTimestamp,
+                metadata: {
+                  orderNumber: parentOrder?._id ? String(parentOrder._id).slice(-8) : String(vendorOrder.order).slice(-8),
+                  awbCode: vendorOrder.awbCode || awb,
+                  courierName: vendorOrder.courierName || courier_name,
+                  location: payload.location || payload.current_location || vendorOrder.shippingAddress?.city,
+                  deliveredAt: vendorOrder.deliveredAt,
+                  failureReason: typeof payload.activity === "string" ? payload.activity : vendorOrder.shipmentError?.message,
+                  rtoReason: typeof payload.activity === "string" ? payload.activity : undefined,
+                  statusTimestamp,
+                },
+                io: req.io,
+              });
+            }
+          } catch (cErr) {
+            console.error("Failed to dispatch customer notification from webhook:", cErr.message);
           }
         }
       } else {

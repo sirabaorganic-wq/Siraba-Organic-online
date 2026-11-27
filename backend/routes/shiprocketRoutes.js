@@ -125,10 +125,13 @@ router.post("/retry/:vendorOrderId", protect, adminOrVendorOnboarder, async (req
     vendorOrder.shiprocketOrderId = result.shiprocketOrderId;
     vendorOrder.shipmentId = result.shipmentId;
     vendorOrder.awbCode = result.awbCode;
-    vendorOrder.courierName = result.courierName;
-    vendorOrder.courierId = result.courierId;
+    vendorOrder.courierName = result.courierName || vendorOrder.selectedCourierName;
+    vendorOrder.courierId = result.courierId || (vendorOrder.selectedCourierCompanyId ? String(vendorOrder.selectedCourierCompanyId) : '');
     vendorOrder.shippingRoutingCode = result.routingCode;
     vendorOrder.labelUrl = result.labelUrl;
+    if (result.awbCode) {
+      vendorOrder.courierAssignmentStatus = 'assigned';
+    }
 
     if (result.pickupScheduled) {
       vendorOrder.status = "pickup_scheduled";

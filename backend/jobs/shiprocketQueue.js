@@ -73,16 +73,30 @@ const shipmentWorker = new Worker('shiprocket-shipments', async job => {
   }
 
   // Generate shipment via service (creates shipment, assigns AWB, and automatically requests pickup)
-  const shipmentResult = await shiprocketService.createShipment(vendorOrder, order, vendor);
+  let shipmentResult;
+  try {
+    shipmentResult = await shiprocketService.createShipment(vendorOrder, order, vendor);
+  } catch (shipmentErr) {
+    console.error(`Shiprocket shipment generation failed for VendorOrder ${vendorOrder._id}:`, shipmentErr.message);
+    if (vendorOrder.selectedCourierCompanyId) {
+      vendorOrder.courierAssignmentStatus = 'failed';
+      vendorOrder.courierAssignmentFailureReason = shipmentErr.message;
+      await vendorOrder.save();
+    }
+    throw shipmentErr;
+  }
 
   // Update VendorOrder
   vendorOrder.shiprocketOrderId = shipmentResult.shiprocketOrderId;
   vendorOrder.shipmentId = shipmentResult.shipmentId;
   vendorOrder.awbCode = shipmentResult.awbCode;
-  vendorOrder.courierName = shipmentResult.courierName;
-  vendorOrder.courierId = shipmentResult.courierId;
+  vendorOrder.courierName = shipmentResult.courierName || vendorOrder.selectedCourierName;
+  vendorOrder.courierId = shipmentResult.courierId || (vendorOrder.selectedCourierCompanyId ? String(vendorOrder.selectedCourierCompanyId) : '');
   vendorOrder.shippingRoutingCode = shipmentResult.routingCode;
   vendorOrder.labelUrl = shipmentResult.labelUrl;
+  if (shipmentResult.awbCode) {
+    vendorOrder.courierAssignmentStatus = 'assigned';
+  }
 
   // Persist pickup scheduling outcome (BUG-01 Fix)
   if (shipmentResult.pickupScheduled) {
@@ -162,6 +176,41 @@ const shipmentWorker = new Worker('shiprocket-shipments', async job => {
       }
     } catch (notifErr) {
       console.error('[ShiprocketQueue] Failed to dispatch vendor shipment notification:', notifErr.message);
+    }
+  }
+
+  // Dispatch Customer Shipment Notification (Asynchronous, Sanitized)
+  if (order?.user) {
+    try {
+      const { dispatchCustomerNotification, CUSTOMER_NOTIFICATION_EVENTS } = require('../services/customerNotificationService');
+      if (shipmentResult.awbCode) {
+        await dispatchCustomerNotification({
+          eventType: CUSTOMER_NOTIFICATION_EVENTS.AWB_ASSIGNED,
+          userId: order.user,
+          orderId: order._id,
+          vendorOrderId: vendorOrder._id,
+          metadata: {
+            orderNumber: order?._id ? String(order._id).slice(-8) : String(vendorOrder.order).slice(-8),
+            awbCode: shipmentResult.awbCode,
+            courierName: shipmentResult.courierName,
+            deliveryCity: vendorOrder.shippingAddress?.city,
+          },
+        });
+      } else if (shipmentResult.shipmentId) {
+        await dispatchCustomerNotification({
+          eventType: CUSTOMER_NOTIFICATION_EVENTS.SHIPMENT_CREATED,
+          userId: order.user,
+          orderId: order._id,
+          vendorOrderId: vendorOrder._id,
+          metadata: {
+            orderNumber: order?._id ? String(order._id).slice(-8) : String(vendorOrder.order).slice(-8),
+            courierName: shipmentResult.courierName,
+            deliveryCity: vendorOrder.shippingAddress?.city,
+          },
+        });
+      }
+    } catch (cNotifErr) {
+      console.error('[ShiprocketQueue] Failed to dispatch customer shipment notification:', cNotifErr.message);
     }
   }
 

@@ -18,6 +18,7 @@ const {
   resolveProductTaxRate,
   calculateLineItemTax,
   determineJurisdiction,
+  resolveVendorCommissionRate,
 } = require("../utils/gstEngine");
 
 // @desc    Create new order
@@ -194,9 +195,8 @@ router.post("/", protect, async (req, res) => {
       computedTaxTotal = Math.round((computedTaxTotal + lineTax.taxAmount) * 100) / 100;
     }
 
-    const verifiedTaxPrice = hasCustomRates
-      ? computedTaxTotal
-      : (Math.round(discountedSubtotal * effectiveGstRate * 100) / 100);
+    // In the GST-inclusive pricing model, embedded product tax is the sum of line-item embedded taxes
+    const verifiedTaxPrice = computedTaxTotal;
 
     const verifiedTaxBreakdown = {
       isInterState,
@@ -206,6 +206,7 @@ router.post("/", protect, async (req, res) => {
       sgst: isInterState ? 0 : Math.round((verifiedTaxPrice - Math.round(verifiedTaxPrice / 2 * 100) / 100) * 100) / 100,
       igst: isInterState ? verifiedTaxPrice : 0,
       totalTax: verifiedTaxPrice,
+      pricingModel: "GST_INCLUSIVE",
     };
 
     // Handle Coupon Logic
@@ -277,7 +278,8 @@ router.post("/", protect, async (req, res) => {
             price: item.price,
           })),
           deliveryPincode,
-          paymentMethod
+          paymentMethod,
+          req.body.selectedCouriers || null
         );
         verifiedShippingPrice = shippingResult.totalShipping || 0;
 
@@ -297,7 +299,9 @@ router.post("/", protect, async (req, res) => {
       }
     }
 
-    const verifiedTotalPrice = Math.round((discountedSubtotal + verifiedTaxPrice + verifiedShippingPrice) * 100) / 100;
+    // GST-INCLUSIVE PRICING: Product and shipping prices already include applicable GST.
+    // Grand total is the exact sum of discounted items and customer shipping. Zero additional tax added on top.
+    const verifiedTotalPrice = Math.round((discountedSubtotal + verifiedShippingPrice) * 100) / 100;
 
     // Create main order with authoritative verified prices
     const order = new Order({
@@ -315,6 +319,7 @@ router.post("/", protect, async (req, res) => {
       buyerGstNumber,
       sellerGstNumber,
       taxBreakdown: verifiedTaxBreakdown,
+      pricingModel: "GST_INCLUSIVE",
     });
 
     const createdOrder = await order.save();
@@ -369,10 +374,10 @@ router.post("/", protect, async (req, res) => {
     const vendorOrders = [];
     for (const [vendorId, vendorData] of vendorItemsMap) {
       const vendor = await Vendor.findById(vendorId);
-      const commissionRate =
-        vendor?.commissionRate !== undefined && vendor?.commissionRate !== null
-          ? vendor.commissionRate
-          : getCommissionRate(vendor?.subscription?.plan || "starter");
+      const commissionConfig = resolveVendorCommissionRate(vendor);
+      const commissionRate = commissionConfig.rate;
+      const commissionSource = commissionConfig.source;
+      const planAtOrder = commissionConfig.plan;
 
       const vendorSupplierState = vendor?.address?.state || vendor?.pickupAddress?.state || supplierState;
       const vendorIsInterState = determineJurisdiction(vendorSupplierState, customerState).isInterState;
@@ -420,11 +425,7 @@ router.post("/", protect, async (req, res) => {
       const commission = Math.round(((attributableSubtotal * commissionRate) / 100) * 100) / 100;
       const netAmount = Math.round((attributableSubtotal - commission) * 100) / 100;
 
-      const vendorTax = hasCustomRates ? vendorTaxTotal : (
-        verifiedItemsPrice > 0
-          ? Math.round(((grossSubtotal / verifiedItemsPrice) * verifiedTaxPrice) * 100) / 100
-          : 0
-      );
+      const vendorTax = vendorTaxTotal;
 
       const vendorTaxBreakdown = {
         isInterState: vendorIsInterState,
@@ -434,6 +435,7 @@ router.post("/", protect, async (req, res) => {
         sgst: vendorIsInterState ? 0 : Math.round((vendorTax - Math.round(vendorTax / 2 * 100) / 100) * 100) / 100,
         igst: vendorIsInterState ? vendorTax : 0,
         totalTax: vendorTax,
+        pricingModel: "GST_INCLUSIVE",
       };
 
       // Extract vendor shipping breakdown
@@ -462,9 +464,21 @@ router.post("/", protect, async (req, res) => {
         subtotal: attributableSubtotal,
         tax: vendorTax,
         taxBreakdown: vendorTaxBreakdown,
+        pricingModel: "GST_INCLUSIVE",
         commission: commission,
         commissionRateAtOrder: commissionRate,
-        planAtOrder: vendor?.subscription?.plan || "starter",
+        commissionSourceAtOrder: commissionSource,
+        planAtOrder: planAtOrder,
+        commissionSnapshot: {
+          rate: commissionRate,
+          source: commissionSource,
+          plan: planAtOrder,
+          baseAmount: attributableSubtotal,
+          commissionAmount: commission,
+          sacCode: "998311",
+          gstRate: 18,
+          appliedAt: new Date(),
+        },
         netAmount: netAmount,
 
         // Shipping Economics Snapshot
@@ -475,6 +489,17 @@ router.post("/", protect, async (req, res) => {
         shippingSubsidy,
         estimatedGatewayFee,
         expectedNetContribution,
+
+        // Customer Selected Delivery Partner & Quote Reference
+        selectedCourierCompanyId: vBreakdown?.selectedCourierCompanyId || null,
+        selectedCourierName: vBreakdown?.selectedCourierName || vBreakdown?.courierName || null,
+        selectedCourierServiceMode: vBreakdown?.selectedCourierServiceMode || 'Surface',
+        quotedShippingCharge: vBreakdown?.quotedShippingCharge !== undefined ? vBreakdown.quotedShippingCharge : customerShippingCharge,
+        courierQuoteReference: vBreakdown?.courierQuoteReference || null,
+        courierQuoteExpiresAt: vBreakdown?.courierQuoteExpiresAt ? new Date(vBreakdown.courierQuoteExpiresAt) : null,
+        courierAssignmentStatus: 'pending',
+        courierName: vBreakdown?.selectedCourierName || vBreakdown?.courierName || undefined,
+        courierId: vBreakdown?.selectedCourierCompanyId ? String(vBreakdown.selectedCourierCompanyId) : undefined,
 
         status: "pending",
         fulfillmentStatus: "pending",
@@ -570,6 +595,24 @@ router.post("/", protect, async (req, res) => {
       req.io.emit("new-order", createdOrder);
     }
 
+    // Dispatch Customer Order Confirmation Notification
+    try {
+      const { dispatchCustomerNotification, CUSTOMER_NOTIFICATION_EVENTS } = require("../services/customerNotificationService");
+      dispatchCustomerNotification({
+        eventType: CUSTOMER_NOTIFICATION_EVENTS.ORDER_CONFIRMED,
+        userId: req.user._id,
+        orderId: createdOrder._id,
+        metadata: {
+          orderNumber: String(createdOrder._id).slice(-8),
+          totalPrice: verifiedTotalPrice,
+          deliveryCity: verifiedShippingAddress.city,
+        },
+        io: req.io,
+      }).catch((err) => console.error("Error dispatching customer order notification:", err.message));
+    } catch (cNotifErr) {
+      console.error("Failed to enqueue customer order notification:", cNotifErr.message);
+    }
+
     res.status(201).json(createdOrder);
   } catch (error) {
     console.error(error);
@@ -579,28 +622,73 @@ router.post("/", protect, async (req, res) => {
 
 // Helper: normalize and construct consumer-facing tracking and order data
 const formatOrderTrackingData = (order, vendorOrders = [], liveCourierTracking = null, liveTrackingError = null) => {
-  const shipments = vendorOrders.map((vo) => ({
-    _id: vo._id,
-    vendorOrderId: vo._id,
-    vendorName: vo.vendor?.businessName || "Direct Seller",
-    items: (vo.items || []).map((i) => ({
-      name: i.name,
-      quantity: i.quantity,
-      price: i.price,
-      image: i.image,
-      sku: i.sku,
-    })),
-    status: vo.status || "pending",
-    shipmentId: vo.shipmentId || null,
-    awbCode: vo.awbCode || null,
-    courierName: vo.courierName || null,
-    trackingNumber: vo.trackingNumber || null,
-    shippingRoutingCode: vo.shippingRoutingCode || null,
-    shippedAt: vo.shippedAt || null,
-    deliveredAt: vo.deliveredAt || null,
-    trackingUrl: vo.awbCode ? `https://shiprocket.co/tracking/${vo.awbCode}` : null,
-    trackingAvailable: Boolean(vo.awbCode || vo.shipmentId),
-  }));
+  const shipments = vendorOrders.map((vo) => {
+    // Determine normalized pickup status
+    let pickupStatus = "Pending Pickup";
+    if (vo.status === "delivered" || vo.deliveredAt) {
+      pickupStatus = "Delivered";
+    } else if (vo.status === "in_transit" || vo.status === "out_for_delivery" || vo.pickedUpAt) {
+      pickupStatus = "Picked Up";
+    } else if (vo.status === "pickup_scheduled" || vo.pickupScheduledAt || vo.pickupTokenNumber) {
+      pickupStatus = "Pickup Scheduled";
+    } else if (vo.status === "pickup_failed") {
+      pickupStatus = "Pickup Failed";
+    } else if (vo.status === "pickup_pending") {
+      pickupStatus = "Pickup Pending";
+    }
+
+    // Extract current location from events or live courier tracking
+    let currentLocation = vo.currentLocation || null;
+    if (!currentLocation && Array.isArray(vo.trackingEvents) && vo.trackingEvents.length > 0) {
+      const locEvt = [...vo.trackingEvents].reverse().find((e) => e.location);
+      if (locEvt) currentLocation = locEvt.location;
+    }
+    if (!currentLocation && liveCourierTracking?.tracking_data?.shipment_track?.[0]?.current_location) {
+      currentLocation = liveCourierTracking.tracking_data.shipment_track[0].current_location;
+    }
+
+    const estimatedDeliveryDate =
+      vo.estimatedDeliveryDate ||
+      (liveCourierTracking?.tracking_data?.shipment_track?.[0]?.edd
+        ? new Date(liveCourierTracking.tracking_data.shipment_track[0].edd)
+        : null);
+
+    return {
+      _id: vo._id,
+      vendorOrderId: vo._id,
+      vendorName: vo.vendor?.businessName || "Direct Seller",
+      items: (vo.items || []).map((i) => ({
+        name: i.name,
+        quantity: i.quantity,
+        price: i.price,
+        image: i.image,
+        sku: i.sku,
+      })),
+      status: vo.status || "pending",
+      fulfillmentStatus: vo.fulfillmentStatus || vo.status || "pending",
+      shipmentStatus: vo.status || "pending",
+      shipmentId: vo.shipmentId || null,
+      awbCode: vo.awbCode || null,
+      trackingId: vo.awbCode || vo.trackingNumber || vo.shipmentId || null,
+      courierName: vo.courierName || null,
+      courierPartner: vo.courierName || null,
+      trackingNumber: vo.trackingNumber || null,
+      shippingRoutingCode: vo.shippingRoutingCode || null,
+      shipmentBookingDate: vo.shippedAt || vo.pickupScheduledAt || vo.createdAt || null,
+      pickupStatus,
+      pickupScheduledAt: vo.pickupScheduledAt || null,
+      pickedUpAt: vo.pickedUpAt || null,
+      pickupTokenNumber: vo.pickupTokenNumber || null,
+      currentLocation,
+      estimatedDeliveryDate,
+      shippedAt: vo.shippedAt || null,
+      deliveredAt: vo.deliveredAt || null,
+      trackingEvents: vo.trackingEvents || [],
+      lastSynchronizedAt: vo.updatedAt || new Date(),
+      trackingUrl: vo.awbCode ? `https://shiprocket.co/tracking/${vo.awbCode}` : null,
+      trackingAvailable: Boolean(vo.awbCode || vo.shipmentId),
+    };
+  });
 
   const anyTrackingAvailable = shipments.some((s) => s.trackingAvailable);
   const allDelivered = shipments.length > 0 && shipments.every((s) => s.status === "delivered");
@@ -1555,3 +1643,4 @@ router.post("/:id/admin/refund", protect, admin, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.formatOrderTrackingData = formatOrderTrackingData;
