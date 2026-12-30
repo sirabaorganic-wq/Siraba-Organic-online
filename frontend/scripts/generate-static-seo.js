@@ -249,7 +249,233 @@ function buildProductSchema(product) {
   };
 }
 
-function updateSitemap(products) {
+// Helper to sanitize blog HTML for safe static embedding and single-H1 enforcement
+function sanitizeBlogContentHtml(rawHtml = '') {
+  return String(rawHtml)
+    // Strip any script tags defensively
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    // Downgrade any embedded <h1> inside CMS body to <h2> so the page has strictly one <h1>
+    .replace(/<h1(\b[^>]*)>/gi, '<h2$1>')
+    .replace(/<\/h1>/gi, '</h2>');
+}
+
+async function fetchPublishedBlogs() {
+  const listEndpoint = `${API_URL}/blogs`;
+  console.log(`[SEO Build] Fetching published blog list from: ${listEndpoint}`);
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+    const response = await fetch(listEndpoint, {
+      signal: controller.signal,
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'Siraba-SEO-Build-Bot/1.0',
+      },
+    });
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} ${response.statusText}`);
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(`Invalid Content-Type: expected application/json, received "${contentType}"`);
+    }
+
+    const list = await response.json();
+    if (!Array.isArray(list)) {
+      throw new Error(`Invalid response structure: expected Array, received ${typeof list}`);
+    }
+
+    // Defensive filter: only published, approved blogs with valid slugs
+    const validList = list.filter(
+      (b) =>
+        b &&
+        b.published === true &&
+        b.approvalStatus !== 'pending' &&
+        b.approvalStatus !== 'rejected' &&
+        typeof b.slug === 'string' &&
+        b.slug.trim().length > 0
+    );
+
+    console.log(`[SEO Build] Found ${validList.length} published blogs. Fetching full article bodies...`);
+
+    // Fetch full article content in small batches to avoid overwhelming the backend
+    const detailedBlogs = [];
+    const BATCH_SIZE = 5;
+    for (let i = 0; i < validList.length; i += BATCH_SIZE) {
+      const batch = validList.slice(i, i + BATCH_SIZE);
+      const settled = await Promise.all(
+        batch.map(async (b) => {
+          const detailUrl = `${API_URL}/blogs/${encodeURIComponent(b.slug)}`;
+          const c = new AbortController();
+          const t = setTimeout(() => c.abort(), 25000);
+          try {
+            const r = await fetch(detailUrl, {
+              signal: c.signal,
+              headers: {
+                'Accept': 'application/json',
+                'User-Agent': 'Siraba-SEO-Build-Bot/1.0',
+              },
+            });
+            clearTimeout(t);
+            if (!r.ok) {
+              throw new Error(`HTTP ${r.status} for slug "${b.slug}"`);
+            }
+            const full = await r.json();
+            return { ...b, ...full };
+          } finally {
+            clearTimeout(t);
+          }
+        })
+      );
+      detailedBlogs.push(...settled);
+    }
+
+    console.log(`[SEO Build] ✅ Successfully retrieved and validated ${detailedBlogs.length} full blog articles.`);
+    return detailedBlogs;
+  } catch (error) {
+    console.error('\n❌ [FATAL SEO BLOG DATA ERROR]');
+    console.error(`Endpoint: ${listEndpoint}`);
+    console.error(`Failure:  ${error.message}`);
+    process.exit(1);
+  }
+}
+
+function buildBlogSchema(blog) {
+  const blogUrl = `${BASE_URL}/blog/${blog.slug}`;
+  const blogImage = blog.image
+    ? (blog.image.startsWith('http') ? blog.image : `${BASE_URL}${blog.image}`)
+    : `${BASE_URL}/images/siraba-share.png`;
+
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'BlogPosting',
+        '@id': `${blogUrl}#article`,
+        headline: blog.title,
+        description: blog.excerpt || blog.title,
+        image: [blogImage],
+        datePublished: blog.createdAt ? new Date(blog.createdAt).toISOString() : undefined,
+        dateModified: blog.updatedAt ? new Date(blog.updatedAt).toISOString() : undefined,
+        author: {
+          '@type': 'Person',
+          name: blog.author?.name || 'Siraba Organic Editorial Team',
+          jobTitle: blog.author?.title || 'Ayurvedic & Organic Specialist',
+        },
+        publisher: {
+          '@type': 'Organization',
+          name: 'Siraba Organic',
+          logo: {
+            '@type': 'ImageObject',
+            url: `${BASE_URL}/vite.svg`,
+          },
+        },
+        mainEntityOfPage: blogUrl,
+      },
+      {
+        '@type': 'BreadcrumbList',
+        '@id': `${blogUrl}#breadcrumb`,
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${BASE_URL}/` },
+          { '@type': 'ListItem', position: 2, name: 'Knowledge Hub', item: `${BASE_URL}/blog` },
+          { '@type': 'ListItem', position: 3, name: blog.title, item: blogUrl },
+        ],
+      },
+    ],
+  };
+}
+
+function prerenderBlogPages(blogs, baseHtml) {
+  console.log('\n[Prerender] Generating crawler-ready pre-rendered HTML for all published blog articles...');
+
+  for (const b of blogs) {
+    const blogDir = path.join(distDir, 'blog', b.slug);
+    fs.mkdirSync(blogDir, { recursive: true });
+
+    const bUrl = `${BASE_URL}/blog/${b.slug}`;
+    const bTitle =
+      b.title && (b.title.includes('Siraba') || b.title.includes('SIRABA'))
+        ? b.title
+        : `${b.title} | Siraba Organic`;
+    const cleanDesc = (b.excerpt || b.title || '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 320);
+    const ogImg = b.image
+      ? (b.image.startsWith('http') ? b.image : `${BASE_URL}${b.image}`)
+      : `${BASE_URL}/images/siraba-share.png`;
+    const schemas = buildBlogSchema(b);
+    const safeSchemaJson = JSON.stringify(schemas, null, 2).replace(/</g, '\\u003c');
+    const publishedIso = b.createdAt ? new Date(b.createdAt).toISOString() : '';
+    const modifiedIso = b.updatedAt ? new Date(b.updatedAt).toISOString() : '';
+    const publishedDisplay = b.createdAt
+      ? new Date(b.createdAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+      : '';
+
+    let html = cleanTemplateHead(baseHtml);
+    html = html.replace(/<title>.*?<\/title>/i, `<title>${escapeHtml(bTitle)}</title>`);
+
+    const headSeo = `
+  <meta name="description" content="${escapeHtml(cleanDesc)}" />
+  <link rel="canonical" href="${escapeHtml(bUrl)}" />
+  <meta property="og:title" content="${escapeHtml(bTitle)}" />
+  <meta property="og:description" content="${escapeHtml(cleanDesc)}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="${escapeHtml(bUrl)}" />
+  <meta property="og:site_name" content="Siraba Organic" />
+  <meta property="og:image" content="${escapeHtml(ogImg)}" />
+  ${publishedIso ? `<meta property="article:published_time" content="${escapeHtml(publishedIso)}" />` : ''}
+  ${modifiedIso ? `<meta property="article:modified_time" content="${escapeHtml(modifiedIso)}" />` : ''}
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(bTitle)}" />
+  <meta name="twitter:description" content="${escapeHtml(cleanDesc)}" />
+  <meta name="twitter:image" content="${escapeHtml(ogImg)}" />
+  <script type="application/ld+json" data-siraba-seo="true">
+${safeSchemaJson}
+  </script>
+`;
+
+    html = html.replace('</head>', `${headSeo}\n</head>`);
+
+    const sanitizedBody = sanitizeBlogContentHtml(b.content || `<p>${escapeHtml(cleanDesc)}</p>`);
+
+    // Inject full visible semantic article HTML into #root (React createRoot replaces #root on hydration)
+    const semanticContent = `
+    <div id="root">
+      <main style="max-width:56rem;margin:0 auto;padding:6rem 1.5rem 4rem;font-family:Inter,system-ui,sans-serif;color:#0F3D2E;line-height:1.7;">
+        <nav aria-label="Breadcrumb" style="margin-bottom:1.5rem;font-size:0.875rem;">
+          <a href="/">Home</a> &gt; <a href="/blog">Knowledge Hub</a> &gt; <span>${escapeHtml(b.title)}</span>
+        </nav>
+        <header style="margin-bottom:2rem;">
+          ${b.category ? `<p style="font-size:0.75rem;text-transform:uppercase;letter-spacing:0.1em;font-weight:700;">${escapeHtml(b.category)}</p>` : ''}
+          <h1 style="font-size:2.25rem;font-weight:700;line-height:1.2;margin:0.5rem 0 1rem;">${escapeHtml(b.title)}</h1>
+          <p style="font-size:0.875rem;color:#475569;">
+            ${publishedDisplay ? `<time datetime="${escapeHtml(publishedIso)}">${escapeHtml(publishedDisplay)}</time>` : ''}
+            ${b.readTime ? ` &middot; ${escapeHtml(String(b.readTime))} min read` : ''}
+            ${b.author?.name ? ` &middot; By ${escapeHtml(b.author.name)}` : ''}
+          </p>
+        </header>
+        <article class="blog-content">
+          ${sanitizedBody}
+        </article>
+      </main>
+    </div>`;
+
+    html = html.replace(/<div id="root">[\s\S]*?<\/div>/i, () => semanticContent);
+
+    fs.writeFileSync(path.join(blogDir, 'index.html'), html, 'utf8');
+  }
+
+  console.log(`[Prerender] ✅ Pre-rendered ${blogs.length} blog HTML pages in dist/blog/<slug>/index.html`);
+}
+
+function updateSitemap(products, blogs = []) {
   console.log('\n[Sitemap Generation] Generating dynamic sitemap.xml...');
 
   const today = new Date().toISOString().split('T')[0];
@@ -306,12 +532,25 @@ function updateSitemap(products) {
     xml += '  </url>\n';
   }
 
+  // Dynamic published blog routes
+  for (const b of blogs) {
+    const bDate = b.updatedAt
+      ? new Date(b.updatedAt).toISOString().split('T')[0]
+      : (b.createdAt ? new Date(b.createdAt).toISOString().split('T')[0] : today);
+    xml += '  <url>\n';
+    xml += `    <loc>${BASE_URL}/blog/${escapeXml(b.slug)}</loc>\n`;
+    xml += `    <lastmod>${bDate}</lastmod>\n`;
+    xml += '    <changefreq>monthly</changefreq>\n';
+    xml += '    <priority>0.7</priority>\n';
+    xml += '  </url>\n';
+  }
+
   xml += '</urlset>\n';
 
   // Write to dist/sitemap.xml if dist exists
   if (fs.existsSync(distDir)) {
     fs.writeFileSync(path.join(distDir, 'sitemap.xml'), xml, 'utf8');
-    console.log(`[Sitemap Generation] ✅ Written ${distDir}/sitemap.xml (${staticRoutes.length + products.length} URLs)`);
+    console.log(`[Sitemap Generation] ✅ Written ${distDir}/sitemap.xml (${staticRoutes.length + products.length + blogs.length} URLs)`);
   }
 
   // Write to public/sitemap.xml
@@ -1073,7 +1312,7 @@ ${JSON.stringify(schemas, null, 2)}
   console.log(`[Prerender] ✅ Pre-rendered ${products.length} product HTML pages in dist/product/<slug>/index.html`);
 }
 
-function prerenderStaticPages(baseHtml) {
+function prerenderStaticPages(baseHtml, blogs = []) {
   console.log('\n[Prerender] Generating crawler-ready pre-rendered HTML for static public routes...');
 
   for (const page of staticPagesSeo) {
@@ -1108,7 +1347,23 @@ ${JSON.stringify(page.schema, null, 2)}
 
     html = html.replace('</head>', `${headSeo}\n</head>`);
 
-    // Inject Initial Semantic Content into #root for crawlers (visually hidden for real users)
+    // Inject Initial Semantic Content into #root for crawlers
+    let blogListHtml = '';
+    if (page.path === '/blog' && blogs.length > 0) {
+      blogListHtml = `
+        <section aria-label="Published Articles">
+          <h2>Published Articles</h2>
+          <ul>
+            ${blogs
+              .map(
+                (b) =>
+                  `<li><a href="/blog/${escapeHtml(b.slug)}">${escapeHtml(b.title)}</a>${b.excerpt ? ` — <p>${escapeHtml(b.excerpt)}</p>` : ''}</li>`
+              )
+              .join('\n            ')}
+          </ul>
+        </section>`;
+    }
+
     const semanticContent = `
     <div id="root">
       <article class="sr-only-seo" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;" aria-hidden="false">
@@ -1117,10 +1372,11 @@ ${JSON.stringify(page.schema, null, 2)}
         </nav>
         <h1>${escapeHtml(page.heading || page.title)}</h1>
         <p>${escapeHtml(cleanDesc)}</p>
+        ${blogListHtml}
       </article>
     </div>`;
 
-    html = html.replace(/<div id="root">[\s\S]*?<\/div>/i, semanticContent);
+    html = html.replace(/<div id="root">[\s\S]*?<\/div>/i, () => semanticContent);
 
     if (page.path === '/') {
       fs.writeFileSync(path.join(distDir, 'index.html'), html, 'utf8');
@@ -1136,7 +1392,7 @@ ${JSON.stringify(page.schema, null, 2)}
 
 function verifyRootStaticFiles() {
   console.log('\n[Root Files Verification] Ensuring root discovery files exist in dist/...');
-  const requiredFiles = ['robots.txt', 'sitemap.xml', 'llms.txt'];
+  const requiredFiles = ['robots.txt', 'llms.txt'];
   for (const f of requiredFiles) {
     const pubPath = path.join(publicDir, f);
     const dstPath = path.join(distDir, f);
@@ -1145,18 +1401,43 @@ function verifyRootStaticFiles() {
       console.log(`[Root Files Verification] Copied ${f} to dist/${f}`);
     }
   }
+  // Ensure no static dist/sitemap.xml shadows the dynamic Vercel serverless /api/sitemap function
+  const staticSitemapPath = path.join(distDir, 'sitemap.xml');
+  if (fs.existsSync(staticSitemapPath)) {
+    fs.unlinkSync(staticSitemapPath);
+    console.log('[Root Files Verification] Removed static dist/sitemap.xml (served dynamically by /api/sitemap)');
+  }
+}
+
+function createCleanSpaFallback(baseHtml) {
+  console.log('\n[SPA Fallback] Generating clean, canonical-free dist/_spa.html for dynamic routes...');
+  let html = baseHtml;
+  // Defensively strip any canonical tag or homepage-specific og:url so un-prerendered
+  // dynamic routes (e.g. /blog/:slug, /track-order, 404s) never inherit the homepage canonical.
+  html = html.replace(/<link\s+rel=["']canonical["'][^>]*>\s*/gi, '');
+  html = html.replace(/<meta\s+property=["']og:url["'][^>]*>\s*/gi, '');
+  // Ensure #root is empty (no homepage sr-only-seo fallback text)
+  html = html.replace(/<div id="root">[\s\S]*?<\/div>/i, '<div id="root"></div>');
+  fs.writeFileSync(path.join(distDir, '_spa.html'), html, 'utf8');
+  console.log(`[SPA Fallback] ✅ Written ${distDir}/_spa.html (canonical-free SPA shell)`);
 }
 
 async function run() {
-  const products = await fetchProducts();
-  updateSitemap(products);
+  const [products, blogs] = await Promise.all([
+    fetchProducts(),
+    fetchPublishedBlogs(),
+  ]);
+  // Note: /sitemap.xml is served dynamically by frontend/api/sitemap.mjs (rewritten in vercel.json).
+  // Do NOT emit static dist/sitemap.xml or public/sitemap.xml so Vercel never shadows /api/sitemap.
 
   if (fs.existsSync(distDir)) {
     const templatePath = path.join(distDir, 'index.html');
     if (fs.existsSync(templatePath)) {
       const baseTemplate = fs.readFileSync(templatePath, 'utf8');
+      createCleanSpaFallback(baseTemplate);
       prerenderProductPages(products, baseTemplate);
-      prerenderStaticPages(baseTemplate);
+      prerenderBlogPages(blogs, baseTemplate);
+      prerenderStaticPages(baseTemplate, blogs);
     } else {
       console.warn('[Prerender] dist/index.html template not found. Skipping HTML prerender step.');
     }

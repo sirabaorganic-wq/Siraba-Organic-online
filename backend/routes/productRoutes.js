@@ -13,6 +13,11 @@ const {
   cacheByIdMiddleware,
 } = require("../middleware/cacheMiddleware");
 
+// Public API projection: exclude vendor cost & internal moderation fields from
+// unauthenticated responses without altering the Product Mongoose schema
+// (preserving all internal vendor/admin/invoice/GST/payout workflows).
+const PUBLIC_PRODUCT_EXCLUDED_FIELDS = "-costPrice -vendorRejectionReason";
+
 // Middleware to protect routes
 const protect = async (req, res, next) => {
   let token;
@@ -99,6 +104,7 @@ router.get(
       }
 
       const products = await Product.find(query)
+        .select(PUBLIC_PRODUCT_EXCLUDED_FIELDS)
         .sort(sort)
         .populate("vendor", "businessName")
         .lean();
@@ -304,7 +310,15 @@ router.get(
   cacheByIdMiddleware(productCache, "products:detail"),
   async (req, res) => {
     try {
-      const product = await Product.findById(req.params.id).lean();
+      if (!/^[0-9a-fA-F]{24}$/.test(req.params.id)) {
+        return res.status(404).json({ message: "Product not found" });
+      }
+      const product = await Product.findOne({
+        _id: req.params.id,
+        isPublic: true,
+      })
+        .select(PUBLIC_PRODUCT_EXCLUDED_FIELDS)
+        .lean();
       if (product) {
         res.json(product);
       } else {

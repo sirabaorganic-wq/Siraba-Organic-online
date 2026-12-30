@@ -99,7 +99,11 @@ const BlogPost = () => {
 
                 {/* Article Content */}
                 <article className="blog-content w-full">
-                    {parse(blog.content)}
+                    {parse(
+                        String(blog.content || '')
+                            .replace(/<h1(\b[^>]*)>/gi, '<h2$1>')
+                            .replace(/<\/h1>/gi, '</h2>')
+                    )}
                 </article>
 
                 {/* Footer / Tags */}

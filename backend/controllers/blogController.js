@@ -1,5 +1,23 @@
 const BlogPost = require('../models/BlogPost');
 
+// Optional non-blocking Vercel Deploy Hook trigger so newly published/updated blogs
+// are automatically pre-rendered (SSG) on the frontend without manual redeploys.
+const triggerFrontendRebuild = (reason) => {
+    const hookUrl = process.env.VERCEL_DEPLOY_HOOK_URL;
+    if (!hookUrl) return;
+    fetch(hookUrl, { method: 'POST' })
+        .then((r) => {
+            if (!r.ok) {
+                console.warn(`[Blog SSG Hook] Vercel deploy hook returned HTTP ${r.status} (${reason})`);
+            } else {
+                console.log(`[Blog SSG Hook] Triggered frontend rebuild (${reason})`);
+            }
+        })
+        .catch((err) => {
+            console.warn(`[Blog SSG Hook] Failed to trigger rebuild (${reason}):`, err.message);
+        });
+};
+
 // @desc    Get all blog posts
 // @route   GET /api/blogs
 // @access  Public
@@ -43,7 +61,11 @@ const getAdminBlogs = async (req, res) => {
 // @access  Public
 const getBlogBySlug = async (req, res) => {
     try {
-        const blog = await BlogPost.findOne({ slug: req.params.slug, published: true });
+        const blog = await BlogPost.findOne({
+            slug: req.params.slug,
+            published: true,
+            approvalStatus: 'approved'
+        });
         if (blog) {
             res.json(blog);
         } else {
@@ -105,6 +127,9 @@ const createBlog = async (req, res) => {
         });
 
         const createdBlog = await blog.save();
+        if (createdBlog.published && createdBlog.approvalStatus === 'approved') {
+            triggerFrontendRebuild(`create:${createdBlog.slug}`);
+        }
         res.status(201).json(createdBlog);
     } catch (error) {
         res.status(500).json({ message: 'Server Error', error: error.message });
@@ -143,6 +168,7 @@ const updateBlog = async (req, res) => {
             }
 
             const updatedBlog = await blog.save();
+            triggerFrontendRebuild(`update:${updatedBlog.slug}`);
             res.json(updatedBlog);
         } else {
             res.status(404).json({ message: 'Blog post not found' });
@@ -160,7 +186,9 @@ const deleteBlog = async (req, res) => {
         const blog = await BlogPost.findById(req.params.id);
 
         if (blog) {
+            const slug = blog.slug;
             await blog.deleteOne();
+            triggerFrontendRebuild(`delete:${slug}`);
             res.json({ message: 'Blog removed' });
         } else {
             res.status(404).json({ message: 'Blog post not found' });
@@ -185,6 +213,7 @@ const approveBlog = async (req, res) => {
         blog.approvalStatus = approvalStatus;
         blog.published = approvalStatus === 'approved';
         await blog.save();
+        triggerFrontendRebuild(`approval:${approvalStatus}:${blog.slug}`);
 
         res.json({ message: `Blog post ${approvalStatus} successfully`, blog });
     } catch (error) {
