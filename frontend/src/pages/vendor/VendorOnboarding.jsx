@@ -418,7 +418,7 @@ const VendorOnboarding = () => {
   useEffect(() => {
     if (refreshVendorStatus) {
       refreshVendorStatus().then((res) => {
-        if (res?.success && res.vendor && !hasUserEditedRef.current && !isFormPopulatedRef.current) {
+        if (res?.success && res.vendor && !hasUserEditedRef.current) {
           populateFormFromVendor(res.vendor);
           isFormPopulatedRef.current = true;
         }
@@ -764,7 +764,15 @@ const VendorOnboarding = () => {
       return Boolean(pickupAddressLine1 || vendor?.pickupAddress?.addressLine1);
     }
     if (stepNum === 4) {
-      return Boolean(uploadedDocs.npop_certificate || uploadedDocs.usda_organic_certificate || certificateNumber || vendor?.organicCertification?.certificateNumber);
+      const hasRouteCertNumber =
+        Boolean(activeRouteData?.certificateNumber) ||
+        Object.values(certificationsByRoute || {}).some((c) => Boolean(c?.certificateNumber));
+      return Boolean(
+        uploadedDocs.npop_certificate ||
+        uploadedDocs.usda_organic_certificate ||
+        hasRouteCertNumber ||
+        vendor?.organicCertification?.certificateNumber
+      );
     }
     if (stepNum === 5) {
       return Boolean(uploadedDocs.representative_product_image || productName || vendor?.representativeProduct?.productName);

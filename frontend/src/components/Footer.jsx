@@ -69,13 +69,18 @@ const Footer = () => {
             </h4>
             <ul className="space-y-3 text-sm font-light text-white/80">
               <li>
-                <Link to="/vendor-benefits" className="hover:text-accent transition-colors">
-                  Vendor Benefits
+                <Link to="/vendor/intro" className="hover:text-accent transition-colors">
+                  Apply as Vendor
                 </Link>
               </li>
               <li>
                 <Link to="/vendor-qualification" className="hover:text-accent transition-colors">
                   Vendor Qualification
+                </Link>
+              </li>
+              <li>
+                <Link to="/vendor-benefits" className="hover:text-accent transition-colors">
+                  Vendor Benefits
                 </Link>
               </li>
               <li>
@@ -89,6 +94,11 @@ const Footer = () => {
                 </Link>
               </li>
               <li>
+                <Link to="/vendor-faq" className="hover:text-accent transition-colors">
+                  Vendor FAQs
+                </Link>
+              </li>
+              <li>
                 <Link to="/vendor-verification-policies" className="hover:text-accent transition-colors">
                   Vendor Verification Policy
                 </Link>
@@ -96,11 +106,6 @@ const Footer = () => {
               <li>
                 <Link to="/vendor-terms-and-conditions" className="hover:text-accent transition-colors">
                   Vendor Terms & Conditions
-                </Link>
-              </li>
-              <li>
-                <Link to="/vendor-faq" className="hover:text-accent transition-colors">
-                  Vendor FAQs
                 </Link>
               </li>
             </ul>

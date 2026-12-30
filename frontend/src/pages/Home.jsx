@@ -1,4 +1,19 @@
-import { ArrowRight, Star, Leaf, ShieldCheck, Globe, Clock, Sparkles } from "lucide-react";
+import {
+  ArrowRight,
+  Star,
+  Leaf,
+  ShieldCheck,
+  Globe,
+  Clock,
+  Sparkles,
+  ClipboardCheck,
+  TrendingUp,
+  FileCheck,
+  BookOpen,
+  ListChecks,
+  Award,
+  HelpCircle,
+} from "lucide-react";
 import { Link } from "react-router-dom";
 import { useProducts } from "../context/ProductContext";
 import HeroVideo from "../assets/Siraba_s_Organic_Spices_Video_Ready.mp4";
@@ -658,6 +673,289 @@ const Home = () => {
             </p>
           </div>
 
+        </div>
+      </section>
+
+      {/* ── VENDOR QUALIFICATION BANNER ── */}
+      <section
+        aria-labelledby="vendor-qualification-banner-heading"
+        className="py-20 md:py-24 bg-primary text-surface relative overflow-hidden border-b border-accent/20"
+      >
+        <div
+          className="absolute inset-0 pointer-events-none opacity-25"
+          style={{
+            background:
+              "radial-gradient(circle at 20% 20%, rgba(201, 162, 77, 0.22), transparent 50%), radial-gradient(circle at 80% 80%, rgba(107, 142, 110, 0.25), transparent 50%)",
+          }}
+        />
+        <div
+          className="absolute top-0 left-0 right-0 h-[1px]"
+          style={{ background: "linear-gradient(90deg, transparent, #C9A24D, transparent)" }}
+        />
+
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center relative z-10 space-y-6 md:space-y-8">
+          <span className="inline-block text-accent text-xs tracking-[0.2em] uppercase font-bold border border-accent/30 px-4 py-2 rounded-full bg-black/15">
+            Vendor Partnership
+          </span>
+
+          <h2
+            id="vendor-qualification-banner-heading"
+            className="font-heading text-3xl sm:text-4xl md:text-5xl text-surface leading-tight max-w-4xl mx-auto"
+          >
+            Are You an Organic Producer, Manufacturer or Certified Brand?
+          </h2>
+
+          <div className="space-y-4 text-white/85 text-base md:text-lg leading-relaxed font-light max-w-3xl mx-auto">
+            <p>
+              Join a selective organic marketplace built around recognized certifications, product verification, traceability and trusted B2B and B2C business opportunities.
+            </p>
+            <p className="text-white/75">
+              We welcome qualified organic businesses committed to authenticity, transparency and responsible sourcing.
+            </p>
+          </div>
+
+          <p className="text-xs md:text-sm text-accent/90 font-light max-w-3xl mx-auto leading-relaxed border border-accent/20 bg-black/15 rounded-xl px-5 py-3">
+            Admission is aligned with applicable recognized organic certification requirements, based on product category, certification scope and intended market — supported by independent certification bodies, documentary verification and SIRABA ORGANIC marketplace qualification.
+          </p>
+
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-2">
+            <Link
+              to="/vendor/intro"
+              className="inline-flex items-center justify-center gap-2 bg-accent text-primary font-bold text-sm tracking-widest uppercase px-8 py-4 hover:bg-surface transition-all duration-300 transform hover:-translate-y-0.5 shadow-lg w-full sm:w-auto"
+            >
+              Apply as a Vendor
+              <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+            <Link
+              to="/vendor-benefits"
+              className="inline-flex items-center justify-center gap-2 bg-white/10 backdrop-blur text-surface border border-accent/50 font-bold text-sm tracking-widest uppercase px-8 py-4 hover:bg-accent hover:text-primary transition-all duration-300 transform hover:-translate-y-0.5 shadow-lg w-full sm:w-auto"
+            >
+              Explore Vendor Benefits
+              <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* ── THREE-STEP VENDOR JOURNEY ── */}
+      <section
+        aria-labelledby="vendor-journey-heading"
+        className="py-20 md:py-28 bg-background border-b border-secondary/10"
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center mb-14 md:mb-16 space-y-4">
+            <span className="inline-block text-accent text-xs tracking-[0.2em] uppercase font-bold border border-accent/30 px-4 py-2 rounded-full">
+              Vendor Onboarding Journey
+            </span>
+            <h2
+              id="vendor-journey-heading"
+              className="font-heading text-3xl sm:text-4xl md:text-5xl text-primary leading-tight"
+            >
+              How to Become a SIRABA ORGANIC Vendor
+            </h2>
+            <p className="text-text-secondary text-base md:text-lg font-light max-w-2xl mx-auto leading-relaxed">
+              A transparent, three-stage pathway from initial application to qualified marketplace participation.
+            </p>
+          </div>
+
+          <div className="relative grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
+            <div
+              aria-hidden="true"
+              className="hidden md:block absolute top-14 left-[16%] right-[16%] h-px bg-gradient-to-r from-primary/20 via-accent/60 to-secondary/30 pointer-events-none"
+            />
+            {[
+              {
+                num: "01",
+                title: "Get Qualified",
+                tag: "Initial Assessment",
+                desc: "Submit your business, certification and product documentation for initial assessment.",
+                icon: ClipboardCheck,
+                accentBar: "bg-primary",
+                iconBg: "bg-primary/10 text-primary border-primary/20",
+              },
+              {
+                num: "02",
+                title: "Get Verified",
+                tag: "Evidence & Traceability",
+                desc: "Complete applicable certification validation, product documentation, laboratory evidence and traceability assessment.",
+                icon: ShieldCheck,
+                accentBar: "bg-accent",
+                iconBg: "bg-accent/15 text-primary border-accent/30",
+              },
+              {
+                num: "03",
+                title: "Grow With Us",
+                tag: "Marketplace Access",
+                desc: "Access eligible B2B and B2C marketplace opportunities after successful qualification and onboarding.",
+                icon: TrendingUp,
+                accentBar: "bg-secondary",
+                iconBg: "bg-secondary/15 text-primary border-secondary/25",
+              },
+            ].map((step, i) => {
+              const StepIcon = step.icon;
+              return (
+                <div
+                  key={step.num}
+                  className="group relative bg-surface border border-secondary/15 rounded-2xl overflow-hidden shadow-sm hover:shadow-xl hover:border-accent/40 transition-all duration-300 flex flex-col"
+                >
+                  <div className={`h-1.5 w-full ${step.accentBar}`} />
+                  <div className="p-7 md:p-8 flex-1 flex flex-col space-y-5">
+                    <div className="flex items-center justify-between gap-4">
+                      <div
+                        className={`w-12 h-12 rounded-xl border flex items-center justify-center transition-transform duration-300 group-hover:scale-105 ${step.iconBg}`}
+                      >
+                        <StepIcon size={22} aria-hidden="true" />
+                      </div>
+                      <span className="font-heading text-4xl font-bold text-accent/45 group-hover:text-accent/80 transition-colors duration-300">
+                        {step.num}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5 flex-1">
+                      <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-accent">
+                        Step {step.num} · {step.tag}
+                      </p>
+                      <h3 className="font-heading text-2xl text-primary font-bold">
+                        {step.title}
+                      </h3>
+                      <p className="text-text-secondary text-sm md:text-base leading-relaxed font-light">
+                        {step.desc}
+                      </p>
+                    </div>
+
+                    {i < 2 && (
+                      <div className="pt-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-widest text-secondary md:hidden">
+                        <span>Next step</span>
+                        <ArrowRight size={13} aria-hidden="true" />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <p className="text-center text-text-secondary text-xs md:text-sm font-light italic mt-10 max-w-3xl mx-auto">
+            Statutory organic certifications are issued by recognized certification bodies; SIRABA ORGANIC conducts independent documentary verification and marketplace qualification.
+          </p>
+        </div>
+      </section>
+
+      {/* ── VENDOR RESOURCES SECTION ── */}
+      <section
+        aria-labelledby="vendor-resources-heading"
+        className="py-20 md:py-28 bg-surface border-b border-secondary/10"
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center mb-14 md:mb-16 space-y-4">
+            <span className="inline-block text-accent text-xs tracking-[0.2em] uppercase font-bold border border-accent/30 px-4 py-2 rounded-full">
+              Vendor Resources
+            </span>
+            <h2
+              id="vendor-resources-heading"
+              className="font-heading text-3xl sm:text-4xl md:text-5xl text-primary leading-tight max-w-4xl mx-auto"
+            >
+              Everything You Need to Know About Partnering With Us
+            </h2>
+            <p className="text-text-secondary text-base md:text-lg font-light max-w-3xl mx-auto leading-relaxed">
+              Explore our vendor resources to understand qualification requirements, onboarding, marketplace benefits and frequently asked questions before applying.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {[
+              {
+                title: "Vendor Qualification",
+                to: "/vendor-qualification",
+                icon: FileCheck,
+                desc: "Review applicable recognized organic certification requirements, documentary review standards and marketplace qualification criteria.",
+                cta: "Explore Qualification",
+              },
+              {
+                title: "Vendor Onboarding Guide",
+                to: "/vendor-onboarding-guide",
+                icon: BookOpen,
+                desc: "Understand each phase of the vendor onboarding workflow, verification review process and listing readiness expectations.",
+                cta: "Read Guide",
+              },
+              {
+                title: "Vendor Onboarding Checklist",
+                to: "/vendor-onboarding-checklist",
+                icon: ListChecks,
+                desc: "Prepare your business registrations, certification records, accredited laboratory reports and traceability documentation.",
+                cta: "View Checklist",
+              },
+              {
+                title: "Vendor Benefits",
+                to: "/vendor-benefits",
+                icon: Award,
+                desc: "See how qualified organic producers and certified brands benefit from trust-led positioning and eligible B2B and B2C opportunities.",
+                cta: "See Benefits",
+              },
+              {
+                title: "Vendor FAQ",
+                to: "/vendor-faq",
+                icon: HelpCircle,
+                desc: "Get straightforward answers to common questions about eligibility, documentation, verification timelines and compliance.",
+                cta: "Read Vendor FAQ",
+              },
+            ].map((resource) => {
+              const ResourceIcon = resource.icon;
+              return (
+                <Link
+                  key={resource.to}
+                  to={resource.to}
+                  className="group bg-background border border-secondary/15 rounded-2xl p-7 flex flex-col justify-between space-y-6 hover:shadow-lg hover:border-accent/50 hover:-translate-y-0.5 transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <div className="space-y-4">
+                    <div className="w-11 h-11 rounded-xl bg-primary/10 border border-primary/15 text-primary flex items-center justify-center group-hover:bg-primary group-hover:text-accent transition-colors duration-300">
+                      <ResourceIcon size={20} aria-hidden="true" />
+                    </div>
+                    <h3 className="font-heading text-xl text-primary font-bold group-hover:text-accent transition-colors duration-200">
+                      {resource.title}
+                    </h3>
+                    <p className="text-text-secondary text-sm leading-relaxed font-light">
+                      {resource.desc}
+                    </p>
+                  </div>
+                  <div className="inline-flex items-center gap-2 text-primary font-bold text-xs uppercase tracking-widest group-hover:text-accent transition-colors duration-200 pt-2 border-t border-secondary/10">
+                    <span>{resource.cta}</span>
+                    <ArrowRight
+                      size={14}
+                      aria-hidden="true"
+                      className="transition-transform duration-200 group-hover:translate-x-1"
+                    />
+                  </div>
+                </Link>
+              );
+            })}
+
+            {/* Balanced 6th card linking to existing vendor application entry */}
+            <Link
+              to="/vendor/intro"
+              className="group bg-primary text-surface border border-primary rounded-2xl p-7 flex flex-col justify-between space-y-6 hover:shadow-xl hover:-translate-y-0.5 transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <div className="space-y-4">
+                <div className="w-11 h-11 rounded-xl bg-accent/15 border border-accent/30 text-accent flex items-center justify-center">
+                  <Sparkles size={20} aria-hidden="true" />
+                </div>
+                <h3 className="font-heading text-xl text-surface font-bold">
+                  Ready to Apply as a Vendor?
+                </h3>
+                <p className="text-white/75 text-sm leading-relaxed font-light">
+                  Begin your vendor qualification journey with SIRABA ORGANIC and submit your business for initial assessment.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-2 text-accent font-bold text-xs uppercase tracking-widest pt-2 border-t border-white/10">
+                <span>Apply as a Vendor</span>
+                <ArrowRight
+                  size={14}
+                  aria-hidden="true"
+                  className="transition-transform duration-200 group-hover:translate-x-1"
+                />
+              </div>
+            </Link>
+          </div>
         </div>
       </section>
 

@@ -12,6 +12,7 @@ const Navbar = () => {
     const [isCurrencyOpen, setIsCurrencyOpen] = useState(false);
     const [isMobileCurrencyOpen, setIsMobileCurrencyOpen] = useState(false);
     const [mobileDropdownOpen, setMobileDropdownOpen] = useState('');
+    const [openDesktopDropdown, setOpenDesktopDropdown] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const searchInputRef = useRef(null);
     const currencyRef = useRef(null);
@@ -56,6 +57,12 @@ const Navbar = () => {
     };
 
     useEffect(() => {
+        setOpenDesktopDropdown('');
+        setIsOpen(false);
+        setMobileDropdownOpen('');
+    }, [location.pathname]);
+
+    useEffect(() => {
         if (isSearchOpen && searchInputRef.current) {
             searchInputRef.current.focus();
         }
@@ -97,6 +104,13 @@ const Navbar = () => {
         }
     };
 
+    const isRouteMatch = (targetPath) => {
+        if (targetPath === '/vendor/intro') {
+            return location.pathname === '/vendor/intro' || location.pathname === '/vendor';
+        }
+        return location.pathname === targetPath;
+    };
+
     const navItems = [
         { label: 'Shop', path: '/shop' },
         {
@@ -109,14 +123,19 @@ const Navbar = () => {
         },
         { label: 'Standards Journal', path: '/blog' },
         { label: 'Contact', path: '/contact' },
-        { label: 'Vendor Qualification',
+        {
+            label: 'Vendor Qualification',
+            alignRightOnCompactDesktop: true,
             children: [
-                { label: 'Qualification Requirements', path: '/vendor-qualification' },
-                { label: 'Apply as Vendor', path: '/vendor' },
-                { label: 'Marketplace Benefits', path: '/vendor-benefits' },
+                { label: 'Vendor Qualification', path: '/vendor-qualification' },
+                { label: 'Apply as Vendor', path: '/vendor/intro' },
+                { label: 'Vendor Benefits', path: '/vendor-benefits' },
+                { label: 'Vendor Onboarding Guide', path: '/vendor-onboarding-guide', dividerBefore: true },
+                { label: 'Vendor Onboarding Checklist', path: '/vendor-onboarding-checklist' },
+                { label: 'Vendor FAQs', path: '/vendor-faq' },
                 { label: 'Qualification Badges', path: '/vendor/badges' }
             ]
-         }
+        }
     ];
 
     return (
@@ -161,21 +180,65 @@ const Navbar = () => {
                             <div className="hidden lg:flex items-center space-x-3 xl:space-x-6 2xl:space-x-8 animate-fade-in">
                                 {navItems.map((item) => (
                                     item.children ? (
-                                        <div key={item.label} className="relative group">
-                                            <button className="flex items-center gap-1 text-text-primary hover:text-accent font-body text-[11px] xl:text-xs 2xl:text-sm uppercase tracking-wider xl:tracking-widest transition-all duration-300 py-2">
+                                        <div
+                                            key={item.label}
+                                            className="relative"
+                                            onMouseEnter={() => setOpenDesktopDropdown(item.label)}
+                                            onMouseLeave={() => setOpenDesktopDropdown('')}
+                                            onBlur={(e) => {
+                                                if (!e.currentTarget.contains(e.relatedTarget)) {
+                                                    setOpenDesktopDropdown('');
+                                                }
+                                            }}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Escape') {
+                                                    setOpenDesktopDropdown('');
+                                                }
+                                            }}
+                                        >
+                                            <button
+                                                type="button"
+                                                aria-haspopup="true"
+                                                aria-expanded={openDesktopDropdown === item.label}
+                                                onClick={() => setOpenDesktopDropdown(openDesktopDropdown === item.label ? '' : item.label)}
+                                                className={`flex items-center gap-1 font-body text-[11px] xl:text-xs 2xl:text-sm uppercase tracking-wider xl:tracking-widest transition-all duration-300 py-2 focus:outline-none focus-visible:text-accent ${
+                                                    item.children.some((child) => isRouteMatch(child.path))
+                                                        ? 'text-accent font-semibold'
+                                                        : 'text-text-primary hover:text-accent'
+                                                }`}
+                                            >
                                                 {item.label}
-                                                <ChevronDown size={13} className="group-hover:rotate-180 transition-transform duration-300" />
+                                                <ChevronDown size={13} className={`transition-transform duration-300 ${openDesktopDropdown === item.label ? 'rotate-180' : ''}`} />
                                             </button>
-                                            <div className="absolute top-full left-1/2 -translate-x-1/2 pt-4 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 transform group-hover:translate-y-0 translate-y-2 w-52 z-50">
-                                                <div className="bg-surface shadow-xl rounded-sm border border-secondary/10 overflow-hidden py-1">
+                                            <div
+                                                className={`absolute top-full pt-3 transition-all duration-200 transform w-60 z-50 ${
+                                                    item.alignRightOnCompactDesktop
+                                                        ? 'right-0 2xl:left-1/2 2xl:right-auto 2xl:-translate-x-1/2'
+                                                        : 'left-1/2 -translate-x-1/2'
+                                                } ${
+                                                    openDesktopDropdown === item.label
+                                                        ? 'opacity-100 visible translate-y-0'
+                                                        : 'opacity-0 invisible translate-y-2 pointer-events-none'
+                                                }`}
+                                            >
+                                                <div className="bg-surface shadow-xl rounded-sm border border-secondary/10 overflow-hidden py-1.5">
                                                     {item.children.map(child => (
-                                                        <Link
-                                                            key={child.label}
-                                                            to={child.path}
-                                                            className="block px-4 py-2.5 text-text-primary hover:text-accent hover:bg-secondary/5 font-body text-xs uppercase tracking-wider transition-colors text-center"
-                                                        >
-                                                            {child.label}
-                                                        </Link>
+                                                        <div key={child.label}>
+                                                            {child.dividerBefore && (
+                                                                <div className="my-1 border-t border-secondary/10" aria-hidden="true" />
+                                                            )}
+                                                            <Link
+                                                                to={child.path}
+                                                                onClick={() => setOpenDesktopDropdown('')}
+                                                                className={`block px-4 py-2 font-body text-xs uppercase tracking-wider transition-colors text-left focus:outline-none focus-visible:bg-secondary/10 focus-visible:text-accent ${
+                                                                    isRouteMatch(child.path)
+                                                                        ? 'text-accent bg-secondary/5 font-semibold'
+                                                                        : 'text-text-primary hover:text-accent hover:bg-secondary/5'
+                                                                }`}
+                                                            >
+                                                                {child.label}
+                                                            </Link>
+                                                        </div>
                                                     ))}
                                                 </div>
                                             </div>
@@ -196,7 +259,11 @@ const Navbar = () => {
                                         <Link
                                             key={item.label}
                                             to={item.path}
-                                            className="text-text-primary hover:text-accent font-body text-[11px] xl:text-xs 2xl:text-sm uppercase tracking-wider xl:tracking-widest transition-all duration-300 hover:-translate-y-0.5 whitespace-nowrap"
+                                            className={`font-body text-[11px] xl:text-xs 2xl:text-sm uppercase tracking-wider xl:tracking-widest transition-all duration-300 hover:-translate-y-0.5 whitespace-nowrap ${
+                                                isRouteMatch(item.path)
+                                                    ? 'text-accent font-semibold'
+                                                    : 'text-text-primary hover:text-accent'
+                                            }`}
                                         >
                                             {item.label}
                                         </Link>
@@ -378,20 +445,33 @@ const Navbar = () => {
                         item.children ? (
                             <div key={item.label}>
                                 <button
+                                    type="button"
+                                    aria-expanded={mobileDropdownOpen === item.label}
                                     onClick={() => setMobileDropdownOpen(mobileDropdownOpen === item.label ? '' : item.label)}
-                                    className="flex items-center justify-between w-full px-3 py-3 text-base font-medium text-primary hover:bg-secondary/10 hover:text-accent rounded-md transition-colors"
+                                    className={`flex items-center justify-between w-full px-3 py-3 text-base font-medium hover:bg-secondary/10 hover:text-accent rounded-md transition-colors ${
+                                        item.children.some((child) => isRouteMatch(child.path))
+                                            ? 'text-accent'
+                                            : 'text-primary'
+                                    }`}
                                 >
                                     <span>{item.label}</span>
                                     <ChevronDown size={16} className={`transition-transform duration-300 ${mobileDropdownOpen === item.label ? 'rotate-180' : ''}`} />
                                 </button>
-                                <div className={`overflow-hidden transition-all duration-300 ${mobileDropdownOpen === item.label ? 'max-h-64 opacity-100' : 'max-h-0 opacity-0'}`}>
+                                <div className={`overflow-hidden transition-all duration-300 ${mobileDropdownOpen === item.label ? 'max-h-96 opacity-100' : 'max-h-0 opacity-0'}`}>
                                     <div className="pl-6 space-y-1 py-1">
                                         {item.children.map(child => (
                                             <Link
                                                 key={child.label}
                                                 to={child.path}
-                                                onClick={() => setIsOpen(false)}
-                                                className="block px-3 py-2 text-sm text-text-secondary hover:text-accent transition-colors"
+                                                onClick={() => {
+                                                    setMobileDropdownOpen('');
+                                                    setIsOpen(false);
+                                                }}
+                                                className={`block px-3 py-2 text-sm transition-colors ${
+                                                    isRouteMatch(child.path)
+                                                        ? 'text-accent font-semibold'
+                                                        : 'text-text-secondary hover:text-accent'
+                                                }`}
                                             >
                                                 {child.label}
                                             </Link>

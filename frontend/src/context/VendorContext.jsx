@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import client from "../api/client";
 
 const VendorContext = createContext();
@@ -100,7 +100,7 @@ export const VendorProvider = ({ children }) => {
   };
 
   // Refresh vendor status from server (to get latest approval status)
-  const refreshVendorStatus = async () => {
+  const refreshVendorStatus = useCallback(async () => {
     try {
       const { data } = await client.get("/vendors/profile");
       if (data) {
@@ -116,7 +116,7 @@ export const VendorProvider = ({ children }) => {
       console.error("Failed to refresh vendor status", error);
       return { success: false };
     }
-  };
+  }, []);
 
   // Update Profile
   const updateProfile = async (profileData) => {

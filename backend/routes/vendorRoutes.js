@@ -107,7 +107,7 @@ const POSTAL_REGEX = /^\d{6}$/;
 
 // ---- Validators ----
 const registerValidators = [
-  body("email").isEmail().withMessage("Please provide a valid email address").normalizeEmail(),
+  body("email").trim().isEmail().withMessage("Please provide a valid email address").toLowerCase(),
   body("password").isLength({ min: 6 }).withMessage("Password must be at least 6 characters"),
   body("businessName").trim().notEmpty().withMessage("Business name is required"),
   body("businessType")
@@ -259,8 +259,10 @@ router.post("/register", registerValidators, handleValidationErrors, async (req,
       emailOtp,
     } = req.body;
 
+    const normalizedEmail = email.toLowerCase().trim();
+
     // Check if vendor exists
-    const vendorExists = await Vendor.findOne({ email: email.toLowerCase() });
+    const vendorExists = await Vendor.findOne({ email: normalizedEmail });
     if (vendorExists) {
       return res
         .status(400)
@@ -274,7 +276,7 @@ router.post("/register", registerValidators, handleValidationErrors, async (req,
     }
 
     try {
-      await verifyOtpForIdentifier(email, "email", emailOtp);
+      await verifyOtpForIdentifier(normalizedEmail, "email", emailOtp);
     } catch (otpError) {
       return res.status(400).json({ message: otpError.message });
     }
@@ -285,7 +287,7 @@ router.post("/register", registerValidators, handleValidationErrors, async (req,
 
     // Create vendor
     const vendor = await Vendor.create({
-      email: email.toLowerCase(),
+      email: normalizedEmail,
       password: hashedPassword,
       businessName,
       businessType,
@@ -320,7 +322,7 @@ router.post("/register", registerValidators, handleValidationErrors, async (req,
 router.post("/login", async (req, res) => {
   try {
     const { email, password } = req.body;
-    const vendor = await Vendor.findOne({ email: email.toLowerCase() });
+    const vendor = await Vendor.findOne({ email: (email || "").toLowerCase().trim() });
 
     if (vendor && (await bcrypt.compare(password, vendor.password))) {
       // Update last login
