@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import SEO from "../components/SEO";
 import { CUSTOMER_PRODUCT_GST_RATE, calculateOrderTaxBreakdown } from "../utils/gstEngine";
+import { trackEcom, formatEcomItem } from "../utils/ecommerce";
 
 const Checkout = () => {
   const { user, updateProfile, updateUserAddresses } = useAuth();
@@ -62,6 +63,36 @@ const Checkout = () => {
   const [loading, setLoading] = useState(false);
   const [orderSuccess, setOrderSuccess] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("COD"); // COD or Online
+  const checkoutTrackedRef = useRef(false);
+
+  // GA4 begin_checkout tracking: fires once per checkout entry when user & non-empty cart are ready
+  useEffect(() => {
+    if (checkoutTrackedRef.current || !user || !Array.isArray(cartItems) || cartItems.length === 0) {
+      return;
+    }
+
+    const formattedItems = cartItems
+      .map((item) => formatEcomItem(item, item.quantity, item.selectedOption))
+      .filter(Boolean);
+
+    if (formattedItems.length === 0) return;
+
+    checkoutTrackedRef.current = true;
+
+    const cartSubtotal = getCartTotal();
+    const discountedCheckoutValue = Math.round(Math.max(0, cartSubtotal - (discount?.amount || 0)) * 100) / 100;
+
+    const payload = {
+      value: discountedCheckoutValue,
+      items: formattedItems,
+    };
+
+    if (discount?.code) {
+      payload.coupon = String(discount.code);
+    }
+
+    trackEcom("begin_checkout", payload);
+  }, [user, cartItems, discount, getCartTotal]);
 
   // Shipping Estimation State
   const [shippingEstimate, setShippingEstimate] = useState(null);

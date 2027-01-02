@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
 import client from '../api/client';
+import { trackEcom, formatEcomItem } from '../utils/ecommerce';
 
 const CartContext = createContext();
 
@@ -68,8 +69,11 @@ export const CartProvider = ({ children }) => {
      * otherwise it falls back to product.price.
      */
     const addToCart = (product, quantity = 1, selectedOption = null) => {
+        if (!product) return;
+
         // Resolve the effective price for this cart item
-        const effectivePrice = selectedOption?.price ?? product.price;
+        const effectivePrice = Number(selectedOption?.price ?? product.price) || 0;
+        const safeQuantity = Math.max(1, Math.floor(Number(quantity) || 1));
 
         setCartItems((prevItems) => {
             const cartKey = getCartKey(product, selectedOption);
@@ -82,7 +86,7 @@ export const CartProvider = ({ children }) => {
                 // Same product + same option → just increase quantity
                 newItems = prevItems.map((item, index) =>
                     index === existingIndex
-                        ? { ...item, quantity: item.quantity + quantity }
+                        ? { ...item, quantity: item.quantity + safeQuantity }
                         : item
                 );
             } else {
@@ -94,7 +98,7 @@ export const CartProvider = ({ children }) => {
                         _id: product._id || product.id,
                         id: product.id || product._id,
                         price: effectivePrice,
-                        quantity,
+                        quantity: safeQuantity,
                         cartKey,
                         selectedOption: selectedOption || null,
                     }
@@ -105,6 +109,15 @@ export const CartProvider = ({ children }) => {
             return newItems;
         });
         setIsCartOpen(true);
+
+        // Fire GA4 add_to_cart once outside the React state updater (StrictMode-safe)
+        const formattedItem = formatEcomItem(product, safeQuantity, selectedOption);
+        if (formattedItem) {
+            trackEcom('add_to_cart', {
+                value: Math.round(effectivePrice * safeQuantity * 100) / 100,
+                items: [formattedItem],
+            });
+        }
     };
 
     const removeFromCart = (cartKey) => {

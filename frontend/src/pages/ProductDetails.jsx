@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { useCart } from "../context/CartContext";
 import { useProducts } from "../context/ProductContext";
@@ -7,6 +7,7 @@ import { useCurrency } from "../context/CurrencyContext";
 import { useSocket } from "../context/SocketContext";
 import useProductCompliance from "../hooks/useProductCompliance";
 import client from "../api/client";
+import { trackEcom, formatEcomItem } from "../utils/ecommerce";
 
 import {
   ShoppingBag,
@@ -50,6 +51,7 @@ const ProductDetails = () => {
   const [activeTab, setActiveTab] = useState("description");
   const [selectedOption, setSelectedOption] = useState(null);
   const [activeImage, setActiveImage] = useState(null);
+  const lastViewedProductIdRef = useRef(null);
 
   // Central Compliance Data Layer Hook
   const {
@@ -93,6 +95,25 @@ const ProductDetails = () => {
       }
     }
   }, [slug, products]);
+
+  // GA4 view_item tracking: fires once per unique loaded product (guarded against review updates & re-renders)
+  useEffect(() => {
+    const productId = product?._id || product?.id;
+    if (!productId) return;
+    if (lastViewedProductIdRef.current === String(productId)) return;
+
+    lastViewedProductIdRef.current = String(productId);
+
+    const initialOption =
+      selectedOption || (product.options && product.options.length > 0 ? product.options[0] : null);
+    const formattedItem = formatEcomItem(product, 1, initialOption);
+    if (formattedItem) {
+      trackEcom("view_item", {
+        value: formattedItem.price,
+        items: [formattedItem],
+      });
+    }
+  }, [product, selectedOption]);
 
   // Listen for real-time review updates via socket
   useEffect(() => {

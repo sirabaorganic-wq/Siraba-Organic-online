@@ -2,10 +2,18 @@ import React, { useEffect } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { CheckCircle, Home, Truck, Package, MapPin, Calendar, ArrowRight } from 'lucide-react';
 import { useCurrency } from '../context/CurrencyContext';
+import { useProducts } from '../context/ProductContext';
 import SEO from '../components/SEO';
+import {
+    trackEcom,
+    formatEcomItem,
+    hasTrackedPurchase,
+    markPurchaseTracked,
+} from '../utils/ecommerce';
 
 const OrderSuccess = () => {
     const { formatPrice } = useCurrency();
+    const { products } = useProducts();
     const location = useLocation();
     const navigate = useNavigate();
     const order = location.state?.order;
@@ -17,6 +25,56 @@ const OrderSuccess = () => {
         // Scroll to top on mount
         window.scrollTo(0, 0);
     }, [order, navigate]);
+
+    // GA4 purchase tracking (COD & Razorpay both converge here)
+    // Deduplicated per transaction_id via sessionStorage + in-memory guard (StrictMode & refresh safe)
+    useEffect(() => {
+        const orderId = order?._id;
+        if (!orderId || !Array.isArray(order.orderItems) || order.orderItems.length === 0) {
+            return;
+        }
+        if (hasTrackedPurchase(orderId)) {
+            return;
+        }
+
+        // Mark before pushing so StrictMode double-invocation or rapid re-renders cannot double-fire
+        markPurchaseTracked(orderId);
+
+        const productCategoryById = new Map(
+            (products || []).map((p) => [String(p._id || p.id), p.category])
+        );
+
+        const items = order.orderItems
+            .map((item) => {
+                const prodId = String(
+                    (item.product && typeof item.product === 'object' ? item.product._id : item.product) ||
+                    item._id ||
+                    ''
+                );
+                const category = item.category || productCategoryById.get(prodId) || undefined;
+                return formatEcomItem(
+                    category ? { ...item, category } : item,
+                    item.quantity
+                );
+            })
+            .filter(Boolean);
+
+        // GST-inclusive pricing model: order.totalPrice already includes embedded taxPrice.
+        // Never add taxPrice onto totalPrice.
+        const payload = {
+            transaction_id: String(orderId),
+            value: Number(order.totalPrice) || 0,
+            tax: Number(order.taxPrice || 0),
+            shipping: Number(order.shippingPrice || 0),
+            items,
+        };
+
+        if (order.couponCode) {
+            payload.coupon = String(order.couponCode);
+        }
+
+        trackEcom('purchase', payload);
+    }, [order, products]);
 
     if (!order) return null;
 
